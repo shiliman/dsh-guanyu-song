@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const name = 'dsh-guanyu-song';
+export const inject = ['tools'];
 
 const BASE = '/guanyu-song';
 const SETTINGS_PATH = join(homedir(), '.dsh', 'guanyu-song.json');
@@ -28,6 +29,10 @@ const DEFAULTS = {
   // 允许肥鱼在工具调用里自己判定"挨骂了、我在道歉"（第三条判定线）。
   selfJudge: true,
   volume: 0.7,
+  // 0 = 整首放完；>0 = 放这么多秒（按钟表时间）就停。
+  playSeconds: 0,
+  // 倍速，0.5–2.0。
+  rate: 1,
   cooldownSec: 20,
   maxPerHour: 12,
   audioPath: '',
@@ -66,6 +71,8 @@ function sanitize(input) {
     mode: input?.mode === 'apology' ? 'apology' : 'apology+scold',
     selfJudge: input?.selfJudge !== false,
     volume: clamp(input?.volume, 0, 1, DEFAULTS.volume),
+    playSeconds: Math.round(clamp(input?.playSeconds, 0, 600, DEFAULTS.playSeconds)),
+    rate: Math.round(clamp(input?.rate, 0.5, 2, DEFAULTS.rate) * 100) / 100,
     cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
     maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
     audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',
@@ -249,6 +256,8 @@ export function apply(ctx) {
       mode: settings.mode,
       selfJudge: settings.selfJudge,
       volume: settings.volume,
+      playSeconds: settings.playSeconds,
+      rate: settings.rate,
       cooldownSec: settings.cooldownSec,
       maxPerHour: settings.maxPerHour,
       audioPath: settings.audioPath,

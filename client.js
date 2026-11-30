@@ -59,6 +59,7 @@ window.__ModuleLoader__.load({
     var subs = [];
     var lastSeq = null;
     var audio = null;
+    var stopTimer = null;
     var notice = '';
 
     function emit() {
@@ -92,6 +93,12 @@ window.__ModuleLoader__.load({
           audio.preload = 'auto';
         }
         audio.volume = typeof snapshot.volume === 'number' ? snapshot.volume : 0.7;
+        var rate = typeof snapshot.rate === 'number' && snapshot.rate > 0 ? snapshot.rate : 1;
+        try {
+          audio.playbackRate = rate;
+        } catch (error) {
+          /* 老浏览器不支持变速就按 1× 放 */
+        }
         try {
           audio.currentTime = 0;
         } catch (error) {
@@ -103,6 +110,22 @@ window.__ModuleLoader__.load({
             notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），点一次页面后就会正常。';
             emit();
           });
+        }
+        // 时长闸：按钟表时间停，倍速只改变"听到第几秒"。
+        if (stopTimer) {
+          clearTimeout(stopTimer);
+          stopTimer = null;
+        }
+        var secs = typeof snapshot.playSeconds === 'number' ? snapshot.playSeconds : 0;
+        if (secs > 0) {
+          stopTimer = setTimeout(function () {
+            try {
+              audio.pause();
+            } catch (error) {
+              /* 已经停了 */
+            }
+            stopTimer = null;
+          }, secs * 1000);
         }
       } catch (error) {
         notice = '播放失败：' + error;
@@ -189,7 +212,7 @@ window.__ModuleLoader__.load({
       var pair = R().useState(state);
       var view = pair[0];
       var setView = pair[1];
-      var draftPair = R().useState({ cooldownSec: '', maxPerHour: '', audioPath: '' });
+      var draftPair = R().useState({ cooldownSec: '', maxPerHour: '', audioPath: '', playSeconds: '' });
       var draft = draftPair[0];
       var setDraft = draftPair[1];
 
@@ -209,6 +232,8 @@ window.__ModuleLoader__.load({
       var coldown = draft.cooldownSec !== '' ? draft.cooldownSec : (s.cooldownSec == null ? '' : String(s.cooldownSec));
       var cap = draft.maxPerHour !== '' ? draft.maxPerHour : (s.maxPerHour == null ? '' : String(s.maxPerHour));
       var path = draft.audioPath !== '' ? draft.audioPath : (s.audioPath || '');
+      var dur = draft.playSeconds !== '' ? draft.playSeconds : (s.playSeconds == null ? '0' : String(s.playSeconds));
+      var rateValue = typeof s.rate === 'number' ? String(s.rate) : '1';
 
       return h('div', { className: 'gs-page' },
         h('p', { className: 'gs-lead' },
@@ -275,6 +300,33 @@ window.__ModuleLoader__.load({
               },
               onPointerUp: function (e) { save({ volume: Number(e.target.value) / 100 }); },
             })),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '播放时长与倍速'),
+            h('div', { className: 'gs-desc' }, '时长按钟表算：填 20 就是放 20 秒后停；填 0 是整首放完（约 1\'20"）。倍速 2× 时同样 20 秒能听到第 40 秒的内容。'),
+            h('div', { className: 'gs-acts' },
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '播放时长（秒，0 = 整首）'),
+                h('input', {
+                  className: 'gs-input', type: 'number', min: 0, max: 600, value: dur,
+                  onChange: function (e) { setDraft(Object.assign({}, draft, { playSeconds: e.target.value })); },
+                  onBlur: function (e) {
+                    setDraft(Object.assign({}, draft, { playSeconds: '' }));
+                    save({ playSeconds: Number(e.target.value) });
+                  },
+                })),
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '倍速'),
+                h('select', {
+                  className: 'gs-select',
+                  value: rateValue,
+                  onChange: function (e) { save({ rate: Number(e.target.value) }); },
+                },
+                  ['0.75', '1', '1.25', '1.5', '2'].map(function (v) {
+                    return h('option', { key: v, value: v }, v + '×');
+                  }))))),
           null),
 
         h('div', { className: 'gs-card' },

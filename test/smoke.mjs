@@ -189,6 +189,15 @@ const t3 = await judge.execute({ scolded: true, apologizing: true });
 ok('关掉自我判定后被拒', t3.ok === false && t3.refused === 'self-judge-off', JSON.stringify(t3));
 setCfg({ selfJudge: true });
 
+// ---- 10. 播放时长与倍速 ----
+setCfg({ enabled: true, playSeconds: 25, rate: 1.5 });
+const pr = await state();
+ok('时长与倍速写进状态', pr.playSeconds === 25 && pr.rate === 1.5, JSON.stringify({ playSeconds: pr.playSeconds, rate: pr.rate }));
+const clamped = (setCfg({ playSeconds: 9999, rate: 9 }), await state());
+ok('越界的时长与倍速被夹回', clamped.playSeconds === 600 && clamped.rate === 2, JSON.stringify({ playSeconds: clamped.playSeconds, rate: clamped.rate }));
+setCfg({ playSeconds: 0, rate: 1 });
+
+
 // ---- 还原现场 ----
 if (backup === null) {
   if (existsSync(SETTINGS)) unlinkSync(SETTINGS);
