@@ -186,6 +186,8 @@ export function apply(ctx) {
     track: null,
     /** 最近一次"自我判定"触发的时间：关键词线在它之后 90 秒内不再抢跑。 */
     selfAt: 0,
+    /** 页面侧自报的状态（版本 + MV 走到哪一步）：排障用，见 /guanyu-song/client。 */
+    client: null,
   };
   /** 每个 session 最近一条主人原话（用来判断"是不是在挨骂"）。 */
   const lastUser = new Map();
@@ -325,6 +327,7 @@ export function apply(ctx) {
       source: runtime.source,
       sessionId: runtime.sessionId,
       hourCount: runtime.hourCount,
+      client: runtime.client,
       settingsPath: SETTINGS_PATH,
     };
   }
@@ -499,6 +502,27 @@ export function apply(ctx) {
           handler: guard(async (req, res) => {
             if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
             serveMedia(req, res);
+          }),
+        },
+        {
+          // 页面自报：版本号 + MV 走到哪一步（boot/start/playing/blocked/ended）。排障用，只读状态。
+          name: 'guanyu-song/client',
+          kind: 'exact',
+          path: `${BASE}/client`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            const type = String(req.headers?.['content-type'] ?? '');
+            if (!type.includes('application/json')) {
+              return json(res, 415, { ok: false, error: 'content-type must be application/json' });
+            }
+            const body = await readJson(req, 4096);
+            runtime.client = {
+              v: String(body?.v ?? '').slice(0, 20),
+              stage: String(body?.stage ?? '').slice(0, 40),
+              detail: String(body?.detail ?? '').slice(0, 200),
+              at: Date.now(),
+            };
+            json(res, 200, { ok: true });
           }),
         },
         {

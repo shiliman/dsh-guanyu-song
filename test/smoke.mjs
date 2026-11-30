@@ -102,7 +102,7 @@ async function state() {
 
 // ---- 1. 默认关：什么也不响 ----
 setCfg({ enabled: false });
-ok('五条路由都挂上（state/media/audio/settings/test）', routes.size === 5, [...routes.keys()].join(','));
+ok('六条路由都挂上（state/media/audio/client/settings/test）', routes.size === 6, [...routes.keys()].join(','));
 say('你又搞错了');
 turnStart(1);
 delta(1, '对不起，是我没检查');

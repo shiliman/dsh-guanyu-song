@@ -1,6 +1,6 @@
 {
   "name": "dsh-guanyu-song",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Plays the Guan Yu song when the assistant starts apologizing after being scolded, with a switch on its own Settings page.",
   "license": "MIT",
   "type": "module",

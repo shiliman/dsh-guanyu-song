@@ -179,6 +179,16 @@ window.__ModuleLoader__.load({
       return ROUTE + '/media?track=' + encodeURIComponent(trackId) + '&t=' + Date.now();
     }
 
+    // 页面自报：宿主把它记在 /state.client 里。排障时能一眼看出"新客户端有没有加载、MV 卡在哪一步"。
+    var CLIENT_VERSION = '0.3.0';
+    function report(stage, detail) {
+      try {
+        call('/client', 'POST', { v: CLIENT_VERSION, stage: stage, detail: detail || '' }).catch(function () {});
+      } catch (error) {
+        /* 上报失败不影响播放 */
+      }
+    }
+
     function trackMeta(trackId) {
       var list = state && Array.isArray(state.tracks) ? state.tracks : [];
       for (var i = 0; i < list.length; i += 1) if (list[i].id === trackId) return list[i];
@@ -191,6 +201,72 @@ window.__ModuleLoader__.load({
     var mvTimer = null;
     var mvPrevBase = null;
     var mvActive = false;
+    /** 被临时清掉底色的元素（原值，收尾时逐条还原）。 */
+    var mvPaint = [];
+
+    // 宿主的底色不一定挂在 html/body 上：可能在某层 wrapper 的 background-color，也可能是渐变图。
+    // 与其猜选择器，不如动手前把"大的不透明块"全找出来，临时清掉、收尾时原样写回。
+    function clearPaint() {
+      var touched = [];
+      function consider(el) {
+        if (!el || el === mvLayer || touched.indexOf(el) >= 0) return;
+        var cs = null;
+        try { cs = window.getComputedStyle(el); } catch (error) { return; }
+        if (!cs) return;
+        var bg = cs.backgroundColor;
+        var img = cs.backgroundImage;
+        var opaque = bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent';
+        var hasImage = img && img !== 'none';
+        if (!opaque && !hasImage) return;
+        touched.push(el);
+        mvPaint.push({
+          el: el,
+          bg: el.style.getPropertyValue('background-color'),
+          bgPri: el.style.getPropertyPriority('background-color'),
+          img: el.style.getPropertyValue('background-image'),
+          imgPri: el.style.getPropertyPriority('background-image'),
+        });
+        el.style.setProperty('background-color', 'transparent', 'important');
+        if (hasImage) el.style.setProperty('background-image', 'none', 'important');
+      }
+      // 1) 从内容区一路往上（含 html）
+      var el = document.getElementById('root') || document.body;
+      var guard = 0;
+      while (el && guard < 60) {
+        consider(el);
+        el = el.parentElement;
+        guard += 1;
+      }
+      // 2) 页面上覆盖整屏的大块（有的主题单独铺一层背景）
+      var w = window.innerWidth || 0;
+      var h = window.innerHeight || 0;
+      if (w > 0 && h > 0) {
+        var all = document.body ? document.body.getElementsByTagName('*') : [];
+        for (var i = 0; i < all.length && touched.length < 40; i += 1) {
+          var node = all[i];
+          if (!node || node === mvLayer || node.contains(mvLayer)) continue;
+          var rect = null;
+          try { rect = node.getBoundingClientRect(); } catch (error) { continue; }
+          if (!rect || rect.width < w * 0.5 || rect.height < h * 0.4) continue;
+          consider(node);
+        }
+      }
+      return touched.length;
+    }
+
+    function restorePaint() {
+      mvPaint.forEach(function (item) {
+        try {
+          if (item.bg) item.el.style.setProperty('background-color', item.bg, item.bgPri || '');
+          else item.el.style.removeProperty('background-color');
+          if (item.img) item.el.style.setProperty('background-image', item.img, item.imgPri || '');
+          else if (item.img !== '') item.el.style.removeProperty('background-image');
+        } catch (error) {
+          /* 元素已卸载 */
+        }
+      });
+      mvPaint = [];
+    }
 
     function ensureMv() {
       if (mvLayer && mvLayer.isConnected) return mvLayer;
@@ -210,6 +286,7 @@ window.__ModuleLoader__.load({
 
     function restoreBase() {
       var root = document.documentElement;
+      try { restorePaint(); } catch (error) { /* 清场失败也要继续还原 */ }
       root.removeAttribute('data-gs-mv');
       try {
         if (mvPrevBase) root.style.setProperty('--dsw-alias-bg-base', mvPrevBase);
@@ -235,6 +312,7 @@ window.__ModuleLoader__.load({
       if (mvActive) {
         mvActive = false;
         restoreBase();
+        report('mv-stop', 'restored');
       }
       if (mvLayer) mvLayer.classList.remove('gs-mv-on');
     }
@@ -248,6 +326,7 @@ window.__ModuleLoader__.load({
       }
       root.style.setProperty('--dsw-alias-bg-base', 'transparent');
       root.setAttribute('data-gs-mv', '1');
+      clearPaint();
       mvVideo.src = mediaUrl(trackId);
       mvVideo.volume = volume;
       mvVideo.preservesPitch = keepPitch;
@@ -256,12 +335,18 @@ window.__ModuleLoader__.load({
       mvVideo.playbackRate = rate;
       mvLayer.classList.add('gs-mv-on');
       mvVideo.onended = function () {
+        report('mv-ended', trackId);
         stopMv();
       };
+      report('mv-start', trackId);
       var started = mvVideo.play();
       if (started && typeof started.catch === 'function') {
-        started.catch(function (error) {
-          notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），背景没切、点一次页面后再试。';
+        started.then(function () {
+          report('mv-playing', trackId);
+        }).catch(function (error) {
+          var why = error && error.message ? error.message : String(error);
+          report('mv-blocked', why);
+          notice = '浏览器拦了自动播放（' + why + '），背景没切、点一次页面后再试。';
           stopMv();
           emit();
         });
@@ -328,7 +413,8 @@ window.__ModuleLoader__.load({
           if (!res || res.status !== 200 || !res.data || res.data.ok !== true) return;
           var next = res.data;
           var at = typeof next.at === 'number' && next.at > 0 ? next.at : null;
-          var bumped = lastAt !== null && at !== null && at > lastAt;
+          // 首轮 lastAt 是 null：把"从没有触发过"到"刚触发"也算一次跳变，否则页面加载后的第一次永远被吞掉。
+          var bumped = at !== null && (lastAt === null ? Date.now() - at < 10000 : at > lastAt);
           lastAt = at;
           state = next;
           emit();
@@ -641,6 +727,7 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       ensureStyle();
+      report('boot', typeof window !== 'undefined' ? String(window.location.pathname) : '');
       try {
         ctx.slots.inject('settings.section', function () {
           return ctx.slots.register(
