@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
       '.gs-acts{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:2px}',
       '.gs-act{font:inherit;font-size:12px;padding:3px 11px;border-radius:6px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1,#d0d5dd);background:var(--dsw-alias-bg-overlay,#fff);color:inherit}',
       '.gs-act[disabled]{opacity:.5;cursor:not-allowed}',
+      '.gs-act.gs-act-on{border-color:var(--dsw-alias-accent,#356b78);box-shadow:inset 0 0 0 1px var(--dsw-alias-accent,#356b78)}',
       '.gs-field{display:flex;flex-direction:column;gap:5px;width:100%;max-width:300px}',
       '.gs-label{font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}',
       '.gs-input,.gs-select{font:inherit;font-size:12px;height:28px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1,#d0d5dd);background:var(--dsw-alias-bg-overlay,#fff);color:inherit;box-sizing:border-box;width:100%}',
@@ -152,9 +153,11 @@ window.__ModuleLoader__.load({
         audio.src = ROUTE + '/audio?track=' + encodeURIComponent(track) + '&t=' + Date.now();
         audio.volume = volume;
         // 变速不变调：三个前缀都写，Chromium / WebKit / 老 Gecko 各认一个。
-        audio.preservesPitch = true;
-        audio.webkitPreservesPitch = true;
-        audio.mozPreservesPitch = true;
+        // 设置里切到"变调"时把这三个关掉，就是老式快放（音高跟着升）。
+        var keepPitch = snapshot && snapshot.pitchMode !== 'shift';
+        audio.preservesPitch = keepPitch;
+        audio.webkitPreservesPitch = keepPitch;
+        audio.mozPreservesPitch = keepPitch;
         audio.playbackRate = rate;
         var started = audio.play();
         if (started && typeof started.catch === 'function') {
@@ -285,6 +288,7 @@ window.__ModuleLoader__.load({
       var dur = draft.playSeconds !== '' ? draft.playSeconds : (s.playSeconds == null ? '0' : String(s.playSeconds));
       var rateValue = typeof s.rate === 'number' ? String(s.rate) : '1';
       var trackMode = s.trackMode === 'random' ? 'random' : 'pick';
+      var pitchMode = s.pitchMode === 'shift' ? 'shift' : 'keep';
       var trackId = typeof s.track === 'string' && s.track ? s.track : 'guanyu';
       var tracks = Array.isArray(s.tracks) && s.tracks.length
         ? s.tracks
@@ -416,6 +420,22 @@ window.__ModuleLoader__.load({
                   },
                   onPointerUp: function (e) { save({ rate: Number(e.target.value) }); },
                 })))),
+            h('div', { className: 'gs-acts' },
+              h('span', { className: 'gs-label' }, '变速时的音高'),
+              h('button', {
+                type: 'button',
+                className: 'gs-act' + (pitchMode === 'keep' ? ' gs-act-on' : ''),
+                onClick: function () { save({ pitchMode: 'keep' }); },
+              }, '保持音高（不变调）'),
+              h('button', {
+                type: 'button',
+                className: 'gs-act' + (pitchMode === 'shift' ? ' gs-act-on' : ''),
+                onClick: function () { save({ pitchMode: 'shift' }); },
+              }, '跟着变调（快放变尖）')),
+            h('div', { className: 'gs-hint' },
+              pitchMode === 'keep'
+                ? '当前：2× 只是时间变短，音高不变（浏览器 WSOLA）。'
+                : '当前：老式快放，音高随倍速升——2× 高一个八度，4× 高两个八度。'),
           null),
 
         h('div', { className: 'gs-card' },

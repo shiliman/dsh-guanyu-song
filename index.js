@@ -53,6 +53,8 @@ const DEFAULTS = {
   rate: 1,
   // 'pick' 固定放 track 指定的那首；'random' 每次触发随机抽一首。
   trackMode: 'pick',
+  // 'keep' 变速不变调（默认）；'shift' 变速变调，快放就是花栗鼠。
+  pitchMode: 'keep',
   track: 'guanyu',
   cooldownSec: 20,
   maxPerHour: 12,
@@ -96,6 +98,7 @@ function sanitize(input) {
     rate: Math.round(clamp(input?.rate, 0.1, 5, DEFAULTS.rate) * 10) / 10,
     trackMode: input?.trackMode === 'random' ? 'random' : 'pick',
     track: TRACK_IDS.includes(input?.track) ? input.track : DEFAULTS.track,
+    pitchMode: input?.pitchMode === 'shift' ? 'shift' : 'keep',
     cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
     maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
     audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',
@@ -285,6 +288,7 @@ export function apply(ctx) {
       playSeconds: settings.playSeconds,
       rate: settings.rate,
       trackMode: settings.trackMode,
+      pitchMode: settings.pitchMode,
       track: settings.track,
       tracks: TRACKS.map((track) => ({ id: track.id, title: track.title })),
       currentTrack: trackOf(runtime.track ?? settings.track).id,

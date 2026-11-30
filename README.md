@@ -48,6 +48,7 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 | 倍速 | `rate` | `1`（0.1–5，拖 0.1 一档） |
 | 模式 | `trackMode` | `pick`（挑选，默认）/ `random`（每次随机抽一首） |
 | 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` |
+| 变速音高 | `pitchMode` | `keep`（默认，变速不变调）/ `shift`（跟着变调，快放变尖） |
 | 两次之间至少隔（秒） | `cooldownSec` | `20` |
 | 每小时最多（次） | `maxPerHour` | `12` |
 | 音频文件 | `audioPath` | 空（用自带的） |

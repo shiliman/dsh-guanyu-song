@@ -212,6 +212,14 @@ for (let i = 0; i < 40; i += 1) {
 }
 ok('随机模式只从三首里抽', [...seen].every((id) => ['guanyu', 'see-you-again', 'zhu-zhi-hua'].includes(id)), JSON.stringify([...seen]));
 setCfg({ trackMode: 'pick', track: 'guanyu' });
+
+// ---- 12. 变速音高模式 ----
+const pitchDefault = (setCfg({}), await state());
+ok('默认变速不变调', pitchDefault.pitchMode === 'keep', JSON.stringify({ pitchMode: pitchDefault.pitchMode }));
+const pitchShift = (setCfg({ pitchMode: 'shift' }), await state());
+ok('可以切成变调', pitchShift.pitchMode === 'shift');
+const pitchBad = (setCfg({ pitchMode: 'nope' }), await state());
+ok('不认识的音高模式回落到不变调', pitchBad.pitchMode === 'keep');
 setCfg({ playSeconds: 0, rate: 1 });
 
 

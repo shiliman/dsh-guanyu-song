@@ -56,6 +56,7 @@
 | 倍速 | `rate` | 默认 1；拖动调，夹在 0.1–5.0、按 0.1 取整 |
 | 模式 | `trackMode` | `pick`（挑选模式，默认）/ `random`（每次触发从内置三首里随机抽一首；抽中的那首记在 `currentTrack`，设置页「上次」那行能看到） |
 | 曲目 | `track` | 挑选模式下放哪首：`guanyu`（默认《关羽之歌》）/ `see-you-again` / `zhu-zhi-hua`；不认识的值回落到 `guanyu` |
+| 音高 | `pitchMode` | 默认 `keep`＝变速不变调（`<audio>.preservesPitch=true`）；`shift`＝关掉它，音高随倍速升（2× 高八度、4× 高两个八度） |
 | 两次之间至少隔（秒） | `cooldownSec` | 默认 20 |
 | 每小时最多（次） | `maxPerHour` | 默认 12 |
 | 音频文件 | `audioPath` | 留空用插件自带的 |
