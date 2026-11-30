@@ -46,6 +46,8 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 | 音量 | `volume` | `0.7` |
 | 播放时长（秒，0 = 整首） | `playSeconds` | `0` |
 | 倍速 | `rate` | `1`（0.1–5，拖 0.1 一档） |
+| 模式 | `trackMode` | `pick`（挑选，默认）/ `random`（每次随机抽一首） |
+| 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` |
 | 两次之间至少隔（秒） | `cooldownSec` | `20` |
 | 每小时最多（次） | `maxPerHour` | `12` |
 | 音频文件 | `audioPath` | 空（用自带的） |
@@ -57,7 +59,17 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 
 ## 音频出处
 
-`assets/guanyu-song.mp3`（1,922,401 字节，1 分 20 秒）的来源：
+内置三首，放在 `assets/` 下，默认放《关羽之歌》（挑选模式）：
+
+| 文件 | 曲目 | 来源 |
+| --- | --- | --- |
+| `guanyu-song.mp3` | 《关羽之歌》 | 赵季平作曲；B 站 `BV16XdHYGExU`（UP 主 江濬，1:20），源音轨 75 kbps，转 192 kbps |
+| `see-you-again.mp3` | See You Again | Charlie Puth；B 站 `BV1qU4y1F73A`（音乐私藏馆，3:48），源 186 kbps，转 192 kbps |
+| `zhu-zhi-hua.mp3` | 竹之花 | 凋叶棕；B 站 `BV1cs411Z77f`（绝望是梦想的初章，5:47），源 198 kbps，转 192 kbps |
+
+三首都是 2026-11-30 用 `x/player/playurl` 取该视频 dash 音轨里码率最高的一条，ffmpeg 转 mp3；没有做音质提升，转码只换封装。版权归各自作者与权利人，本仓库不主张任何权利，音频不在 MIT 范围内。
+
+`assets/guanyu-song.mp3`（1,922,401 字节，1 分 20 秒）的逐项出处：
 
 | 项 | 内容 |
 | --- | --- |

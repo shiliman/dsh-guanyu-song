@@ -90,10 +90,16 @@ window.__ModuleLoader__.load({
 
     function play(snapshot) {
       try {
-        if (!audio) {
-          audio = new Audio(ROUTE + '/audio');
-          audio.preload = 'auto';
+        var track = snapshot && snapshot.currentTrack ? '?track=' + encodeURIComponent(snapshot.currentTrack) : '';
+        if (audio) {
+          try {
+            audio.pause();
+          } catch (error) {
+            /* 没在放就无所谓 */
+          }
         }
+        audio = new Audio(ROUTE + '/audio' + track);
+        audio.preload = 'auto';
         audio.volume = typeof snapshot.volume === 'number' ? snapshot.volume : 0.7;
         var rate = typeof snapshot.rate === 'number' && snapshot.rate > 0 ? snapshot.rate : 1;
         try {
@@ -237,6 +243,12 @@ window.__ModuleLoader__.load({
       var path = draft.audioPath !== '' ? draft.audioPath : (s.audioPath || '');
       var dur = draft.playSeconds !== '' ? draft.playSeconds : (s.playSeconds == null ? '0' : String(s.playSeconds));
       var rateValue = typeof s.rate === 'number' ? String(s.rate) : '1';
+      var trackMode = s.trackMode === 'random' ? 'random' : 'pick';
+      var trackId = typeof s.track === 'string' && s.track ? s.track : 'guanyu';
+      var tracks = Array.isArray(s.tracks) && s.tracks.length
+        ? s.tracks
+        : [{ id: 'guanyu', title: '关羽之歌' }, { id: 'see-you-again', title: 'See You Again' }, { id: 'zhu-zhi-hua', title: '竹之花' }];
+      var lastTitle = s.currentTitle || '关羽之歌';
 
       return h('div', { className: 'gs-page' },
         h('p', { className: 'gs-lead' },
@@ -260,6 +272,7 @@ window.__ModuleLoader__.load({
               }, '试听一次'),
               h('span', { className: 'gs-hint' },
                 '上次：' + when(s.at) + (s.reason ? '（' + s.reason + '）' : '') + ' · ' + sourceLabel(s.source)
+                + ' · 《' + lastTitle + '》'
                 + ' · 本小时 ' + (s.hourCount || 0) + '/' + (s.maxPerHour || '-'))),
             notice ? h('div', { className: 'gs-warn' }, notice) : null),
           h(Switch, {
@@ -303,6 +316,33 @@ window.__ModuleLoader__.load({
               },
               onPointerUp: function (e) { save({ volume: Number(e.target.value) / 100 }); },
             })),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '放哪一首'),
+            h('div', { className: 'gs-desc' }, '挑选模式固定放下面选中的那首（默认《关羽之歌》）；随机模式每次触发从三首里抽一首，抽到哪首看上面「上次」那行。'),
+            h('div', { className: 'gs-acts' },
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '模式'),
+                h('select', {
+                  className: 'gs-select',
+                  value: trackMode,
+                  onChange: function (e) { save({ trackMode: e.target.value }); },
+                },
+                  h('option', { value: 'pick' }, '挑选模式（默认）'),
+                  h('option', { value: 'random' }, '随机模式'))),
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '曲目'),
+                h('select', {
+                  className: 'gs-select',
+                  value: trackId,
+                  disabled: trackMode === 'random',
+                  onChange: function (e) { save({ track: e.target.value }); },
+                },
+                  tracks.map(function (t) {
+                    return h('option', { key: t.id, value: t.id }, t.title);
+                  }))))),
           null),
 
         h('div', { className: 'gs-card' },

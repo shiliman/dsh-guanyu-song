@@ -22,6 +22,24 @@ const BASE = '/guanyu-song';
 const SETTINGS_PATH = join(homedir(), '.dsh', 'guanyu-song.json');
 const BUNDLED_AUDIO = fileURLToPath(new URL('./assets/guanyu-song.mp3', import.meta.url));
 
+/** 内置曲目。挑哪首由设置里的 trackMode/track 决定，触发那一刻定死（见 runtime.track）。 */
+const TRACKS = [
+  { id: 'guanyu', title: '关羽之歌', url: new URL('./assets/guanyu-song.mp3', import.meta.url) },
+  { id: 'see-you-again', title: 'See You Again', url: new URL('./assets/see-you-again.mp3', import.meta.url) },
+  { id: 'zhu-zhi-hua', title: '竹之花', url: new URL('./assets/zhu-zhi-hua.mp3', import.meta.url) },
+];
+const TRACK_IDS = TRACKS.map((track) => track.id);
+
+function trackOf(id) {
+  return TRACKS.find((track) => track.id === id) ?? TRACKS[0];
+}
+
+/** 随机模式在"触发那一刻"抽一次，避免同一段播放中途换歌。 */
+function pickTrack(settings) {
+  if (settings.trackMode !== 'random') return trackOf(settings.track).id;
+  return TRACK_IDS[Math.floor(Math.random() * TRACK_IDS.length)];
+}
+
 const DEFAULTS = {
   enabled: false,
   // 'apology' 只认道歉；'apology+scold' 还要这一轮主人的话里有骂人的信号。
@@ -33,6 +51,9 @@ const DEFAULTS = {
   playSeconds: 0,
   // 倍速，0.5–2.0。
   rate: 1,
+  // 'pick' 固定放 track 指定的那首；'random' 每次触发随机抽一首。
+  trackMode: 'pick',
+  track: 'guanyu',
   cooldownSec: 20,
   maxPerHour: 12,
   audioPath: '',
@@ -73,6 +94,8 @@ function sanitize(input) {
     volume: clamp(input?.volume, 0, 1, DEFAULTS.volume),
     playSeconds: Math.round(clamp(input?.playSeconds, 0, 600, DEFAULTS.playSeconds)),
     rate: Math.round(clamp(input?.rate, 0.1, 5, DEFAULTS.rate) * 10) / 10,
+    trackMode: input?.trackMode === 'random' ? 'random' : 'pick',
+    track: TRACK_IDS.includes(input?.track) ? input.track : DEFAULTS.track,
     cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
     maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
     audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',
@@ -87,10 +110,10 @@ function writeSettings(next) {
   return sanitize(next);
 }
 
-function audioFile(settings) {
+function audioFile(settings, trackId) {
   return settings.audioPath && statSync(settings.audioPath, { throwIfNoEntry: false })?.isFile()
     ? settings.audioPath
-    : BUNDLED_AUDIO;
+    : fileURLToPath(trackOf(trackId ?? settings.track).url);
 }
 
 /** 消息内容 → 纯文本（只接文本块，图片/文件块不算）。 */
@@ -135,6 +158,8 @@ export function apply(ctx) {
   const runtime = {
     seq: 0, at: 0, reason: '', sessionId: null, source: '',
     hourStart: 0, hourCount: 0,
+    /** 这一次放的是哪首（随机模式下每次不同）。 */
+    track: null,
     /** 最近一次"自我判定"触发的时间：关键词线在它之后 90 秒内不再抢跑。 */
     selfAt: 0,
   };
@@ -170,6 +195,7 @@ export function apply(ctx) {
     if (firedTurns.size > 400) firedTurns.delete(firedTurns.values().next().value);
     runtime.seq += 1;
     runtime.at = now;
+    runtime.track = pickTrack(settings);
     runtime.reason = reason;
     runtime.source = source;
     runtime.sessionId = String(sessionId);
@@ -258,11 +284,16 @@ export function apply(ctx) {
       volume: settings.volume,
       playSeconds: settings.playSeconds,
       rate: settings.rate,
+      trackMode: settings.trackMode,
+      track: settings.track,
+      tracks: TRACKS.map((track) => ({ id: track.id, title: track.title })),
+      currentTrack: trackOf(runtime.track ?? settings.track).id,
+      currentTitle: trackOf(runtime.track ?? settings.track).title,
       cooldownSec: settings.cooldownSec,
       maxPerHour: settings.maxPerHour,
       audioPath: settings.audioPath,
       bundledAudio: BUNDLED_AUDIO,
-      resolvedAudio: audioFile(settings),
+      resolvedAudio: audioFile(settings, runtime.track ?? settings.track),
       seq: runtime.seq,
       at: runtime.at,
       reason: runtime.reason,
@@ -286,7 +317,13 @@ export function apply(ctx) {
 
   function serveAudio(req, res) {
     const settings = readSettings();
-    const file = audioFile(settings);
+    // 客户端播放时会带上这一次的曲目（?track=xxx）；没带就按当前 config 走。
+    let wanted = runtime.track ?? settings.track;
+    try {
+      const track = new URL(String(req.url ?? ''), 'http://127.0.0.1').searchParams.get('track');
+      if (track && TRACK_IDS.includes(track)) wanted = track;
+    } catch { /* URL 解析不了就用默认曲目 */ }
+    const file = audioFile(settings, wanted);
     let size = 0;
     try {
       size = statSync(file).size;
@@ -384,6 +421,7 @@ export function apply(ctx) {
         runtime.seq += 1;
         runtime.at = now;
         runtime.selfAt = now;
+        runtime.track = pickTrack(settings);
         runtime.source = 'self';
         runtime.sessionId = null;
         runtime.reason = typeof args?.reason === 'string' && args.reason.trim()
@@ -447,6 +485,7 @@ export function apply(ctx) {
             if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
             runtime.seq += 1;
             runtime.at = Date.now();
+            runtime.track = pickTrack(readSettings());
             runtime.reason = '手动试听';
             runtime.source = 'manual';
             runtime.sessionId = null;

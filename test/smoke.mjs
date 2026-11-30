@@ -197,6 +197,21 @@ const clamped = (setCfg({ playSeconds: 9999, rate: 9 }), await state());
 ok('越界的时长与倍速被夹回', clamped.playSeconds === 600 && clamped.rate === 5, JSON.stringify({ playSeconds: clamped.playSeconds, rate: clamped.rate }));
 const tenth = (setCfg({ rate: 0.27 }), await state());
 ok('倍速按 0.1 取整', tenth.rate === 0.3, JSON.stringify({ rate: tenth.rate }));
+
+// ---- 11. 曲目与挑选/随机 ----
+const list = (setCfg({ trackMode: 'pick', track: 'guanyu' }), await state());
+ok('内置三首曲目', Array.isArray(list.tracks) && list.tracks.length === 3, JSON.stringify(list.tracks));
+ok('默认挑选模式且是关羽之歌', list.trackMode === 'pick' && list.track === 'guanyu');
+const badTrack = (setCfg({ track: 'nope' }), await state());
+ok('不认识的曲目回落到关羽之歌', badTrack.track === 'guanyu', JSON.stringify({ track: badTrack.track }));
+setCfg({ trackMode: 'random' });
+const seen = new Set();
+for (let i = 0; i < 40; i += 1) {
+  await routes.get('/guanyu-song/test').handler({ method: 'POST', headers: {} }, fakeRes());
+  seen.add((await state()).currentTrack);
+}
+ok('随机模式只从三首里抽', [...seen].every((id) => ['guanyu', 'see-you-again', 'zhu-zhi-hua'].includes(id)), JSON.stringify([...seen]));
+setCfg({ trackMode: 'pick', track: 'guanyu' });
 setCfg({ playSeconds: 0, rate: 1 });
 
 
