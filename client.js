@@ -1,0 +1,362 @@
+// guanyu-song, browser half.
+//
+// 设置页（设置 → 关羽之歌）：一个主开关、灵敏度、音量、冷却、每小时上限、音频路径、试听。
+// 自动播放由这里负责：每 1.5s 问一次宿主路由 /guanyu-song/state，seq 变了就放一次。
+// 检测在宿主侧（见 index.js）——客户端看不到消息流，只能看宿主算好的结果。
+window.__ModuleLoader__.load({
+  id: 'dsh-guanyu-song',
+  factory: (require) => {
+    var react = null;
+    function R() {
+      if (react === null) react = require('react');
+      return react;
+    }
+
+    var ROUTE = '/guanyu-song';
+    var STYLE_ID = 'guanyu-song-style';
+
+    // 只用主题 token（字面色是旧宿主的兜底），跟设置页其余控件同一套观感。
+    var CSS = [
+      '.gs-page{display:flex;flex-direction:column;gap:12px;padding:4px 0 8px;max-width:760px;color:var(--dsw-alias-label-primary,#1f2329);font-size:13px;line-height:1.55}',
+      '.gs-lead{margin:0;color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.gs-card{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;padding:13px 15px;border:1px solid var(--dsw-alias-border-l1,#e3e6eb);border-radius:10px;background:var(--dsw-alias-bg-overlay,#fff)}',
+      '.gs-card+.gs-card{margin-top:0}',
+      '.gs-main{display:flex;flex-direction:column;gap:3px;min-width:0}',
+      '.gs-title{font-weight:600;display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
+      '.gs-desc{color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.gs-hint{color:var(--dsw-alias-label-tertiary,#8b93a1);font-size:12px;word-break:break-all}',
+      '.gs-pill{font-size:11px;font-weight:500;padding:1px 8px;border-radius:999px;border:1px solid transparent}',
+      '.gs-pill.on{color:#1a7f37;background:rgba(26,127,55,.12);border-color:rgba(26,127,55,.25)}',
+      '.gs-pill.off{color:#8b93a1;background:rgba(139,147,161,.12);border-color:rgba(139,147,161,.25)}',
+      'body[data-ds-dark-theme] .gs-pill.on{color:#4ade80;background:rgba(74,222,128,.14);border-color:rgba(74,222,128,.32)}',
+      'body[data-ds-dark-theme] .gs-pill.off{color:#c3c9d1;background:rgba(195,201,209,.14);border-color:rgba(195,201,209,.28)}',
+      '.gs-acts{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:2px}',
+      '.gs-act{font:inherit;font-size:12px;padding:3px 11px;border-radius:6px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1,#d0d5dd);background:var(--dsw-alias-bg-overlay,#fff);color:inherit}',
+      '.gs-act[disabled]{opacity:.5;cursor:not-allowed}',
+      '.gs-field{display:flex;flex-direction:column;gap:5px;width:100%;max-width:300px}',
+      '.gs-label{font-size:12px;color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.gs-input,.gs-select{font:inherit;font-size:12px;height:28px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1,#d0d5dd);background:var(--dsw-alias-bg-overlay,#fff);color:inherit;box-sizing:border-box;width:100%}',
+      '.gs-range{width:100%;accent-color:var(--dsw-alias-accent,#4d7cfe)}',
+      '.gs-foot{color:var(--dsw-alias-label-tertiary,#8b93a1);font-size:12px;margin:0}',
+      '.gs-warn{color:#b42318;font-size:12px}',
+    ].join('\n');
+
+    function ensureStyle() {
+      if (typeof document === 'undefined') return;
+      var el = document.getElementById(STYLE_ID);
+      if (el) {
+        if (el.textContent !== CSS) el.textContent = CSS;
+        return;
+      }
+      el = document.createElement('style');
+      el.id = STYLE_ID;
+      el.textContent = CSS;
+      document.head.appendChild(el);
+    }
+
+    // ---- 共享状态：一个轮询器，设置页订阅它 ----
+    var state = null;
+    var subs = [];
+    var lastSeq = null;
+    var audio = null;
+    var notice = '';
+
+    function emit() {
+      var snapshot = state;
+      subs.slice().forEach(function (fn) {
+        try {
+          fn(snapshot);
+        } catch (error) {
+          console.warn('[guanyu-song] panel update failed: ' + error);
+        }
+      });
+    }
+
+    function call(path, method, body) {
+      return fetch(ROUTE + path, {
+        method: method,
+        headers: body ? { 'content-type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+      }).then(function (res) {
+        return res.json().then(function (data) {
+          return { status: res.status, data: data };
+        });
+      });
+    }
+
+    function play(snapshot) {
+      try {
+        if (!audio) {
+          audio = new Audio(ROUTE + '/audio');
+          audio.preload = 'auto';
+        }
+        audio.volume = typeof snapshot.volume === 'number' ? snapshot.volume : 0.7;
+        try {
+          audio.currentTime = 0;
+        } catch (error) {
+          /* 还没元数据，从头放即可 */
+        }
+        var started = audio.play();
+        if (started && typeof started.catch === 'function') {
+          started.catch(function (error) {
+            notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），点一次页面后就会正常。';
+            emit();
+          });
+        }
+      } catch (error) {
+        notice = '播放失败：' + error;
+        emit();
+      }
+    }
+
+    function poll() {
+      return call('/state', 'GET')
+        .then(function (res) {
+          if (!res || res.status !== 200 || !res.data || res.data.ok !== true) return;
+          var next = res.data;
+          var bumped = lastSeq !== null && next.seq > lastSeq;
+          lastSeq = next.seq;
+          state = next;
+          emit();
+          if (bumped && next.enabled === true) play(next);
+        })
+        .catch(function () {
+          /* 宿主路由还没起来：下一个周期再问 */
+        });
+    }
+
+    // 设置页里的每个动作都先打宿主，再把宿主回执当成新的真值。
+    function save(patch) {
+      return call('/settings', 'POST', patch).then(function (res) {
+        if (!res || res.status !== 200 || !res.data || res.data.ok !== true) {
+          notice = '保存失败：' + ((res && res.data && res.data.error) || res && res.status || '未知错误');
+          emit();
+          return;
+        }
+        notice = '';
+        state = res.data;
+        emit();
+      }).catch(function (error) {
+        notice = '保存失败：' + error;
+        emit();
+      });
+    }
+
+    function Switch(props) {
+      var h = R().createElement;
+      var on = props.on === true;
+      var disabled = props.disabled === true;
+      return h('button', {
+        type: 'button',
+        role: 'switch',
+        'aria-checked': on,
+        'aria-label': props.label || '',
+        disabled: disabled,
+        onClick: disabled ? undefined : props.onClick,
+        style: {
+          position: 'relative', flex: 'none', width: 44, height: 24, padding: 0,
+          borderRadius: 12, border: 'none', cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.45 : 1,
+          background: on ? 'var(--dsw-alias-accent,#4d7cfe)' : 'var(--dsw-alias-border-l1,#c9cfd8)',
+          transition: 'background .15s ease,opacity .15s ease',
+        },
+      }, h('span', {
+        style: {
+          position: 'absolute', top: 3, left: on ? 23 : 3, width: 18, height: 18,
+          borderRadius: 9, background: '#fff', boxShadow: '0 1px 2px rgba(0,0,0,.28)',
+          transition: 'left .15s ease',
+        },
+      }));
+    }
+
+    function when(ms) {
+      if (!ms) return '还没响过';
+      var d = new Date(ms);
+      var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+      return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+    }
+
+    function sourceLabel(source) {
+      if (source === 'self') return '肥鱼自己判的';
+      if (source === 'keyword') return '关键词命中';
+      if (source === 'manual') return '试听';
+      return '原因未记录';
+    }
+
+    function Panel() {
+      var h = R().createElement;
+      var pair = R().useState(state);
+      var view = pair[0];
+      var setView = pair[1];
+      var draftPair = R().useState({ cooldownSec: '', maxPerHour: '', audioPath: '' });
+      var draft = draftPair[0];
+      var setDraft = draftPair[1];
+
+      R().useEffect(function () {
+        var fn = function (next) { setView(next); };
+        subs.push(fn);
+        if (state) setView(state);
+        poll();
+        return function () {
+          var i = subs.indexOf(fn);
+          if (i >= 0) subs.splice(i, 1);
+        };
+      }, []);
+
+      var s = view || {};
+      var enabled = s.enabled === true;
+      var coldown = draft.cooldownSec !== '' ? draft.cooldownSec : (s.cooldownSec == null ? '' : String(s.cooldownSec));
+      var cap = draft.maxPerHour !== '' ? draft.maxPerHour : (s.maxPerHour == null ? '' : String(s.maxPerHour));
+      var path = draft.audioPath !== '' ? draft.audioPath : (s.audioPath || '');
+
+      return h('div', { className: 'gs-page' },
+        h('p', { className: 'gs-lead' },
+          '肥鱼挨骂、开口道歉的时候，自动放一段《关羽之歌》——"关二爷，保佑他别再审我了"。检测在宿主侧做，放歌在页面里做，开关就是下面这个。'),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' },
+              '挨骂道歉时自动播放',
+              h('span', { className: 'gs-pill ' + (enabled ? 'on' : 'off') }, enabled ? '已开启' : '已关闭')),
+            h('div', { className: 'gs-desc' },
+              '判定 = 回复开头在道歉（对不起/抱歉/我错了/是我的问题…）+ 这一轮你的话里有挨骂信号。两样都成立才响，避免"抱歉这个文件不存在"这种正常礼貌被误伤。'),
+            h('div', { className: 'gs-acts' },
+              h('button', {
+                type: 'button', className: 'gs-act',
+                onClick: function () {
+                  call('/test', 'POST', {}).then(function (res) {
+                    if (res && res.data) { state = res.data; emit(); }
+                  }).catch(function () {});
+                },
+              }, '试听一次'),
+              h('span', { className: 'gs-hint' },
+                '上次：' + when(s.at) + (s.reason ? '（' + s.reason + '）' : '') + ' · ' + sourceLabel(s.source)
+                + ' · 本小时 ' + (s.hourCount || 0) + '/' + (s.maxPerHour || '-'))),
+            notice ? h('div', { className: 'gs-warn' }, notice) : null),
+          h(Switch, {
+            on: enabled, label: '挨骂道歉时自动播放',
+            onClick: function () { save({ enabled: !enabled }); },
+          })),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '灵敏度'),
+            h('div', { className: 'gs-desc' }, '只认道歉最安静；道歉+挨骂更准，但你说得比较客气时可能不响。'),
+            h('select', {
+              className: 'gs-select',
+              value: s.mode === 'apology' ? 'apology' : 'apology+scold',
+              onChange: function (e) { save({ mode: e.target.value }); },
+            },
+              h('option', { value: 'apology+scold' }, '道歉 + 挨骂（推荐）'),
+              h('option', { value: 'apology' }, '只要道歉就响'))),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '允许肥鱼自己判定'),
+            h('div', { className: 'gs-desc' }, '关键词表总会漏——人骂人的花样是无穷的。开着的时候，肥鱼可以在回复里调 guanyu_judge，用一句话说清「这轮挨骂了、我在道歉」，也算一次触发。它也可以只记「挨骂了但这次不怪我」，不放歌。'),
+            h('div', { className: 'gs-hint' }, '两条线同时成立时，自己判定优先，90 秒内关键词不再抢跑。')),
+          h(Switch, {
+            on: s.selfJudge !== false, label: '允许肥鱼自己判定',
+            onClick: function () { save({ selfJudge: s.selfJudge === false }); },
+          })),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '音量 ', h('span', { className: 'gs-hint' }, Math.round((s.volume == null ? 0.7 : s.volume) * 100) + '%')),
+            h('input', {
+              className: 'gs-range', type: 'range', min: 0, max: 100, step: 5,
+              value: Math.round((s.volume == null ? 0.7 : s.volume) * 100),
+              onChange: function (e) {
+                var v = Number(e.target.value) / 100;
+                state = Object.assign({}, state, { volume: v });
+                emit();
+              },
+              onPointerUp: function (e) { save({ volume: Number(e.target.value) / 100 }); },
+            })),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '冷却与上限'),
+            h('div', { className: 'gs-acts' },
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '两次之间至少隔（秒）'),
+                h('input', {
+                  className: 'gs-input', type: 'number', min: 0, max: 600, value: coldown,
+                  onChange: function (e) { setDraft(Object.assign({}, draft, { cooldownSec: e.target.value })); },
+                  onBlur: function (e) {
+                    setDraft(Object.assign({}, draft, { cooldownSec: '' }));
+                    save({ cooldownSec: Number(e.target.value) });
+                  },
+                })),
+              h('label', { className: 'gs-field' },
+                h('span', { className: 'gs-label' }, '每小时最多（次）'),
+                h('input', {
+                  className: 'gs-input', type: 'number', min: 1, max: 120, value: cap,
+                  onChange: function (e) { setDraft(Object.assign({}, draft, { maxPerHour: e.target.value })); },
+                  onBlur: function (e) {
+                    setDraft(Object.assign({}, draft, { maxPerHour: '' }));
+                    save({ maxPerHour: Number(e.target.value) });
+                  },
+                })))),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '音频文件'),
+            h('div', { className: 'gs-desc' }, '留空就用插件自带的那段 1\'20"（BV16XdHYGExU）。填绝对路径可换成你自己的版本。'),
+            h('div', { className: 'gs-acts' },
+              h('input', {
+                className: 'gs-input', style: { maxWidth: 420 },
+                placeholder: s.bundledAudio || '',
+                value: path,
+                onChange: function (e) { setDraft(Object.assign({}, draft, { audioPath: e.target.value })); },
+                onBlur: function (e) {
+                  setDraft(Object.assign({}, draft, { audioPath: '' }));
+                  save({ audioPath: e.target.value });
+                },
+              })),
+            h('div', { className: 'gs-hint' }, '当前生效：' + (s.resolvedAudio || '（未知）')),
+            h('div', { className: 'gs-hint' }, '偏好存：' + (s.settingsPath || ''))),
+          null),
+
+        h('p', { className: 'gs-foot' },
+          '宿主侧监听的是 assistant 流（开口就触发，不等整轮跑完）+ 你的上一条消息；子代理会话已排除，不会四重合唱。'
+          + '浏览器首次播放可能需要你先点一下页面（自动播放策略），之后就不用了。'));
+    }
+
+    function apply(ctx) {
+      ensureStyle();
+      try {
+        ctx.slots.inject('settings.section', function () {
+          return ctx.slots.register(
+            {
+              name: 'settings.section',
+              id: 'guanyu-song',
+              order: 37,
+              label: function () { return '关羽之歌'; },
+            },
+            Panel,
+          );
+        });
+      } catch (error) {
+        console.warn('[guanyu-song] settings page unavailable: ' + error);
+      }
+
+      // 轮询只起一个；页面关掉时 ctx.effect 的清理函数会把它停掉。
+      try {
+        ctx.effect(function () {
+          poll();
+          var id = setInterval(poll, 1500);
+          return function () { clearInterval(id); };
+        }, 'guanyu-song: 轮询触发');
+      } catch (error) {
+        console.warn('[guanyu-song] poller unavailable: ' + error);
+      }
+    }
+
+    return { name: 'dsh-guanyu-song', inject: ['slots'], apply: apply };
+  },
+});

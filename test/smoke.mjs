@@ -1,0 +1,200 @@
+// 无宿主冒烟测试：用桩 ctx 把 index.js 跑起来，验证检测逻辑与四条路由。
+// 运行：ELECTRON_RUN_AS_NODE=1 "<DeepSeek Harness.exe>" test/smoke.mjs
+// 会临时改 ~/.dsh/guanyu-song.json，结束后原样还原（原来没有就删掉）。
+import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const SETTINGS = join(homedir(), '.dsh', 'guanyu-song.json');
+const backup = existsSync(SETTINGS) ? readFileSync(SETTINGS, 'utf8') : null;
+
+let pass = 0;
+let fail = 0;
+function ok(name, cond, extra = '') {
+  if (cond) {
+    pass += 1;
+    console.log('PASS ' + name);
+  } else {
+    fail += 1;
+    console.log('FAIL ' + name + (extra ? ' :: ' + extra : ''));
+  }
+}
+
+function setCfg(patch) {
+  mkdirSync(dirname(SETTINGS), { recursive: true });
+  const base = existsSync(SETTINGS) ? JSON.parse(readFileSync(SETTINGS, 'utf8')) : {};
+  writeFileSync(SETTINGS, JSON.stringify({ ...base, ...patch }, null, 2));
+}
+
+function fakeRes() {
+  const out = { code: 0, headers: null, body: '' };
+  return {
+    out,
+    writeHead(code, headers) {
+      out.code = code;
+      out.headers = headers;
+    },
+    end(body) {
+      out.body = body == null ? '' : String(body);
+    },
+    on() {},
+  };
+}
+
+// ---- 桩宿主 ----
+const handlers = new Map();
+const injected = [];
+const tools = new Map();
+const ctx = {
+  on(type, fn) {
+    handlers.set(type, fn);
+    return () => handlers.delete(type);
+  },
+  inject(names, fn) {
+    injected.push(fn);
+  },
+  effect(fn) {
+    const dispose = fn();
+    return typeof dispose === 'function' ? dispose : () => {};
+  },
+  tools: {
+    register(tool) {
+      tools.set(tool.name, tool);
+      return () => tools.delete(tool.name);
+    },
+  },
+};
+
+const mod = await import(pathToFileURL(join(process.cwd(), 'index.js')).href);
+mod.apply(ctx);
+
+const routes = new Map();
+const scope = {
+  webServer: {
+    register(route) {
+      routes.set(route.path, route);
+      return () => routes.delete(route.path);
+    },
+  },
+};
+for (const fn of injected) fn(scope);
+
+const session = { id: 's1', header: { origin: 'user' } };
+const say = (text, s = session) =>
+  handlers.get('session/event')(s, { type: 'user/message', data: { content: [{ type: 'text', text }] } });
+const frame = (f) => handlers.get('agent/assistant-stream')({ agent: { id: 's1' }, frame: f });
+function turnStart(turn, attemptId = 'a' + turn) {
+  frame({ type: 'start', attemptId, turn, attempt: 0, revision: 0 });
+}
+function delta(turn, text, attemptId = 'a' + turn) {
+  frame({ type: 'chunk', attemptId, turn, attempt: 0, revision: 0, index: 0, time: 0, chunk: { type: 'text-delta', text } });
+}
+async function state() {
+  const res = fakeRes();
+  await routes.get('/guanyu-song/state').handler({ method: 'GET', headers: {} }, res);
+  return JSON.parse(res.out.body);
+}
+
+// ---- 1. 默认关：什么也不响 ----
+setCfg({ enabled: false });
+ok('四条路由都挂上', routes.size === 4, [...routes.keys()].join(','));
+say('你又搞错了');
+turnStart(1);
+delta(1, '对不起，是我没检查');
+ok('开关关闭时不响', (await state()).seq === 0);
+
+// ---- 2. 开启后：道歉 + 挨骂 = 响一次 ----
+setCfg({ enabled: true, mode: 'apology+scold', cooldownSec: 0, maxPerHour: 50 });
+say('你怎么又漏了，这是返工第二次了');
+turnStart(2);
+delta(2, '对不起');
+ok('道歉 + 挨骂触发', (await state()).seq === 1);
+delta(2, '，是我没检查到位');
+ok('同一轮不重复响', (await state()).seq === 1);
+
+// ---- 3. 没挨骂：不响 ----
+say('帮我看一下这个文件有没有问题');
+turnStart(3);
+delta(3, '抱歉，这个文件不存在');
+ok('正常礼貌不误伤', (await state()).seq === 1);
+
+// ---- 4. 挨骂但没道歉：不响 ----
+say('你又搞错了');
+turnStart(4);
+delta(4, '这个其实不是我的问题，是接口返回空');
+ok('没道歉不响', (await state()).seq === 1);
+
+// ---- 5. 再来一轮：第二、三条消息还能响 ----
+say('服了，改了半天还是错的');
+turnStart(5);
+delta(5, '我错了，我马上改');
+ok('冷却过后再响一次', (await state()).seq === 2);
+
+// ---- 6. 灵敏度切到「只要道歉」 ----
+setCfg({ mode: 'apology' });
+say('这个文件在哪');
+turnStart(6);
+delta(6, '不好意思，我先说明一下');
+ok('apology 模式不看挨骂信号', (await state()).seq === 3);
+
+// ---- 7. 子代理会话被排除 ----
+const sub = { id: 's2', header: { origin: 'subagent' } };
+say('你又搞错了', sub);
+frame({ type: 'start', attemptId: 'a7', turn: 7 });
+handlers.get('agent/assistant-stream')({ agent: { id: 's2' }, frame: { type: 'start', attemptId: 'a7', turn: 7 } });
+handlers.get('agent/assistant-stream')({
+  agent: { id: 's2' },
+  frame: { type: 'chunk', attemptId: 'a7', turn: 7, chunk: { type: 'text-delta', text: '对不起，是我错了' } },
+});
+ok('子代理会话不响', (await state()).seq === 3);
+
+// ---- 8. 试听 & 设置写回 ----
+const testRes = fakeRes();
+await routes.get('/guanyu-song/test').handler({ method: 'POST', headers: {} }, testRes);
+ok('试听让 seq 前进', JSON.parse(testRes.out.body).seq === 4);
+
+const savedRes = fakeRes();
+await routes.get('/guanyu-song/settings').handler(
+  { method: 'POST', headers: { 'content-type': 'application/json' }, [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify({ volume: 0.35, cooldownSec: 7 })); } },
+  savedRes,
+);
+const saved = JSON.parse(savedRes.out.body);
+ok('设置写回生效', saved.ok === true && saved.volume === 0.35 && saved.cooldownSec === 7, savedRes.out.body);
+ok('设置落盘', JSON.parse(readFileSync(SETTINGS, 'utf8')).volume === 0.35);
+
+const badRes = fakeRes();
+await routes.get('/guanyu-song/settings').handler(
+  { method: 'POST', headers: { 'content-type': 'text/plain' }, [Symbol.asyncIterator]: async function* () {} },
+  badRes,
+);
+ok('非 JSON 请求被 415 挡住', badRes.out.code === 415);
+
+// ---- 9. 第三条线：肥鱼自己判 ----
+ok('注册了 guanyu_judge 工具', tools.has('guanyu_judge'));
+const judge = tools.get('guanyu_judge');
+setCfg({ enabled: true, cooldownSec: 0, selfJudge: true });
+const base = (await state()).seq;
+const t1 = await judge.execute({ scolded: true, apologizing: true, reason: '测试：挨骂且认错' });
+ok('自己判定：挨骂 + 道歉 → 放一次', t1.fired === true && t1.seq === base + 1, JSON.stringify(t1));
+const t2 = await judge.execute({ scolded: true, apologizing: false });
+ok('自己判定：只挨骂不道歉 → 不放', t2.fired === false);
+// 自己判过之后，关键词线 90 秒内让位
+say('你又搞错了');
+turnStart(9);
+delta(9, '对不起，是我错了');
+ok('自我判定后 90 秒内关键词不抢跑', (await state()).seq === base + 1);
+setCfg({ selfJudge: false });
+const t3 = await judge.execute({ scolded: true, apologizing: true });
+ok('关掉自我判定后被拒', t3.ok === false && t3.refused === 'self-judge-off', JSON.stringify(t3));
+setCfg({ selfJudge: true });
+
+// ---- 还原现场 ----
+if (backup === null) {
+  if (existsSync(SETTINGS)) unlinkSync(SETTINGS);
+} else {
+  writeFileSync(SETTINGS, backup);
+}
+
+console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
+process.exit(fail === 0 ? 0 : 1);

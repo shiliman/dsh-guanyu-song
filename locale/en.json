@@ -1,0 +1,13 @@
+{
+  "meta": {
+    "title": "Guan Yu song",
+    "description": "Plays the Guan Yu song when the assistant starts apologizing after being scolded. Detection runs on the Host (apology phrasing plus a scolding signal in your last message); the switch and volume live on its Settings page.",
+    "detail": "docs/DETAIL.md"
+  },
+  "settings": {
+    "title": "Guan Yu song",
+    "lead": "Play it when the assistant apologizes",
+    "enabled": "Play when scolded and apologizing",
+    "preview": "Play once"
+  }
+}

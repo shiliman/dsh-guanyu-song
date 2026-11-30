@@ -1,0 +1,105 @@
+# dsh-guanyu-song
+
+肥鱼挨了骂、开口道歉的时候，自动放一段《关羽之歌》。
+
+这是 [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) 的一个插件：检测在宿主侧做，声音在页面里放，开关在自己的设置页（`设置 → 关羽之歌`）。
+
+## 它什么时候响
+
+三条线，任一条成立就放一次：
+
+| 线 | 触发条件 |
+| --- | --- |
+| 关键词（默认开） | 回复开头 160 字内有道歉措辞 **且** 你这一轮的消息里有挨骂信号 |
+| 自己判定（默认开） | 肥鱼调用 `guanyu_judge({scolded:true, apologizing:true})` |
+| 试听 | 设置页点「试听一次」 |
+
+关键词线故意做成"两个条件同时成立"：单看道歉会误伤"抱歉，这个文件不存在"，单看挨骂会误伤"这不算我的问题"。
+中文否定式也挡（`不是我的问题` 不算 `是我的问题`）。
+
+自己判定那条线是留给模型的口子：关键词表总会漏。它可以只填 `scolded: true`（挨骂了，但这次不怪我）——
+这种情况**不放歌，只把判断记下来**。
+
+## 安装
+
+插件是普通的 DSH bundle，目录本身就是安装单元：
+
+```bash
+# 1. 克隆到你放插件的位置
+git clone https://github.com/shiliman/dsh-guanyu-song.git
+
+# 2. 用 plugin_manager 把目录装进 profile（桌面版）
+#    install_bundle，target 指向上面的目录
+```
+
+装完**需要重启一次 App**：新装插件的主页注入行与客户端入口在宿主启动时收集，`Ctrl+R` 不够。
+
+首次安装默认是**关闭**的，不会突然出声。到 `设置 → 关羽之歌` 打开。
+
+## 设置页
+
+| 控件 | 字段 | 默认 |
+| --- | --- | --- |
+| 挨骂道歉时自动播放 | `enabled` | `false` |
+| 灵敏度 | `mode` | `apology+scold`（可选 `apology`） |
+| 允许肥鱼自己判定 | `selfJudge` | `true` |
+| 音量 | `volume` | `0.7` |
+| 两次之间至少隔（秒） | `cooldownSec` | `20` |
+| 每小时最多（次） | `maxPerHour` | `12` |
+| 音频文件 | `audioPath` | 空（用自带的） |
+
+配置存在 `~/.dsh/guanyu-song.json`，设置页底部会显示实际路径。
+
+其它约束：同一轮只响一次、子代理会话（`origin === 'subagent'`）排除、自己判定后 90 秒内关键词不抢跑、
+浏览器拦截自动播放时设置页会写一行红字提示。
+
+## 音频与版权
+
+`assets/guanyu-song.mp3` 是 B 站 `BV16XdHYGExU`（江濬《新三国"神曲"〈关羽之歌〉》）那一段 1'20"，
+**源音轨只有 75 kbps**，转 192k 只是换了封装，声音补不回来。
+
+这首歌的著作权不属于本仓库。它在这里只作为**可运行的示例音频**，方便装上就能听到声音。
+如果你要对外分发、或权利人提出异议，删掉 `assets/guanyu-song.mp3` 即可——插件会在设置页提示音频缺失，
+填 `audioPath` 指向你自己的文件就恢复正常。正式的二次分发请自行确认授权。
+
+想换别的一首：把文件放到任意本地路径，设置页「音频文件」填绝对路径。
+
+## 已知边界
+
+- 客户端每 1.5 秒轮询一次状态，最坏延迟 1.5 秒；没有用 SSE（webServer 路由逐块 flush 未验证）。
+- 浏览器自动播放策略：首次出声可能需要先点一下页面。
+- 只认 assistant 正文里的文本，纯工具调用/thinking 不算。
+- 不区分"真的错了"和"嘴上认错"——它认的是语气，不是事实。
+
+## 自测
+
+本机没有独立 node 时，可以用 DSH 自带的 Electron 当 node 跑（Windows）：
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = "1"
+& "<安装目录>\DeepSeek Harness.exe" test/smoke.mjs
+```
+
+`test/smoke.mjs` 用桩宿主跑检测逻辑与四条路由，18 项断言（含误伤/漏报、幂等、冷却、
+子代理排除、自我判定被关后的拒绝）。它会临时改 `~/.dsh/guanyu-song.json`，跑完原样还原。
+
+## 文件
+
+```
+index.js            宿主：检测（关键词 / 自我判定）+ 工具 + 四条路由 + 配置读写
+client.js           客户端：设置页 + 轮询 + <audio>
+package.json        dsh.bundle.patch / dsh.client / exports
+cordis.patch.yml    插一行 { id: guanyu-song }
+locale/zh.json      文案
+locale/en.json
+icon.svg
+assets/guanyu-song.mp3
+docs/DETAIL.md      更细的判定规则与排障
+test/smoke.mjs      无宿主冒烟测试
+```
+
+路由都在 `/guanyu-song` 下：`state`(GET)、`audio`(GET，支持 Range→206)、`settings`(POST JSON)、`test`(POST)。
+
+## 许可
+
+MIT，见 [LICENSE](LICENSE)。音频文件不在 MIT 授权范围内，见上文。

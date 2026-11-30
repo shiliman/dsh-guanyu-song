@@ -1,0 +1,50 @@
+{
+  "name": "dsh-guanyu-song",
+  "version": "0.1.0",
+  "description": "Plays the Guan Yu song when the assistant starts apologizing after being scolded, with a switch on its own Settings page.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shiliman/dsh-guanyu-song.git"
+  },
+  "homepage": "https://github.com/shiliman/dsh-guanyu-song#readme",
+  "bugs": {
+    "url": "https://github.com/shiliman/dsh-guanyu-song/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "apology",
+    "sound"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "assets",
+    "icon.svg",
+    "docs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

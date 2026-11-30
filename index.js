@@ -1,0 +1,460 @@
+/**
+ * guanyu-song — 肥鱼挨骂、开始道歉时，自动放《关羽之歌》。
+ *
+ * 三条线各管一段：
+ *   检测面（Host）：agent/assistant-stream 的 text-delta —— 一开始道歉就响，不等整轮跑完；
+ *                    session/event 的 user/message —— 拿这一轮主人的原话判断"是不是在挨骂"。
+ *   播放面（Client）：<audio> 元素；音频由 Host 路由 /guanyu-song/audio 送出（带 Range）。
+ *   状态面：client 每 1.5s 问一次 /guanyu-song/state 的 seq，变了就放一次（seq 是单调计数）。
+ *
+ * 为什么不用 SSE：webServer 的路由是普通 http handler，但 DSH 前端中间层是否逐块 flush 不确定，
+ * 轮询一个本地路由（1.5s / 几百字节）代价可以忽略，且失败可见；换 SSE 要先把链路上每一层都验过。
+ */
+import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const name = 'dsh-guanyu-song';
+
+const BASE = '/guanyu-song';
+const SETTINGS_PATH = join(homedir(), '.dsh', 'guanyu-song.json');
+const BUNDLED_AUDIO = fileURLToPath(new URL('./assets/guanyu-song.mp3', import.meta.url));
+
+const DEFAULTS = {
+  enabled: false,
+  // 'apology' 只认道歉；'apology+scold' 还要这一轮主人的话里有骂人的信号。
+  mode: 'apology+scold',
+  // 允许肥鱼在工具调用里自己判定"挨骂了、我在道歉"（第三条判定线）。
+  selfJudge: true,
+  volume: 0.7,
+  cooldownSec: 20,
+  maxPerHour: 12,
+  audioPath: '',
+};
+
+// 道歉信号：只在前 160 字里找 —— 一开始认错才算"开始道歉"，补救一段之后再提不算。
+const APOLOGY = [
+  '对不起', '抱歉', '不好意思', '我错了', '是我错了', '是我的错', '是我的问题',
+  '是我没', '确实是我', '我不该', '我马上改', '我这就改', '我立刻改', '我重新做',
+  '我补偿', 'sorry', 'apologies', 'my bad', 'my fault',
+];
+// 挨骂信号：故意放宽一点 —— 他骂人的时候很少用"骂"字，多是"又错""不对""返工"。
+const SCOLD = [
+  '又错', '又没', '又忘', '又搞', '搞错', '搞什么', '怎么又', '怎么回事', '不对', '错了',
+  '不对吧', '返工', '不满意', '没做好', '没做到', '漏了', '差劲', '离谱', '糊弄', '敷衍',
+  '废物', '垃圾', '蠢', '笨', '傻', '闭嘴', '滚', '服了', '失望', '什么玩意', '你行不行',
+  '说了多少遍', '白干', '浪费时间', '你到底', '别糊弄',
+];
+
+function readSettings() {
+  try {
+    const raw = JSON.parse(readFileSync(SETTINGS_PATH, 'utf8'));
+    return sanitize({ ...DEFAULTS, ...raw });
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+function sanitize(input) {
+  const clamp = (n, lo, hi, fallback) => {
+    const v = Number(n);
+    return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
+  };
+  return {
+    enabled: input?.enabled === true,
+    mode: input?.mode === 'apology' ? 'apology' : 'apology+scold',
+    selfJudge: input?.selfJudge !== false,
+    volume: clamp(input?.volume, 0, 1, DEFAULTS.volume),
+    cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
+    maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
+    audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',
+  };
+}
+
+function writeSettings(next) {
+  mkdirSync(dirname(SETTINGS_PATH), { recursive: true });
+  const tmp = `${SETTINGS_PATH}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(sanitize(next), null, 2)}\n`, 'utf8');
+  renameSync(tmp, SETTINGS_PATH);
+  return sanitize(next);
+}
+
+function audioFile(settings) {
+  return settings.audioPath && statSync(settings.audioPath, { throwIfNoEntry: false })?.isFile()
+    ? settings.audioPath
+    : BUNDLED_AUDIO;
+}
+
+/** 消息内容 → 纯文本（只接文本块，图片/文件块不算）。 */
+function messageText(message) {
+  const blocks = Array.isArray(message?.content) ? message.content : [];
+  let text = '';
+  for (const block of blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string') text += block.text;
+  }
+  return text;
+}
+
+function hit(table, text, limit) {
+  const head = limit ? text.slice(0, limit) : text;
+  for (const token of table) {
+    if (head.includes(token)) return token;
+  }
+  return null;
+}
+
+// 否定式不算道歉："不是我的问题"里含"是我的问题"，得挡住。
+// 只看 token 前三个字，宁可漏报一次真实道歉，也不要一挨骂就假响。
+const NEGATION = ['不', '非', '没', '无'];
+
+function hitApology(text, limit) {
+  const head = limit ? text.slice(0, limit) : text;
+  for (const token of APOLOGY) {
+    let from = 0;
+    for (;;) {
+      const idx = head.indexOf(token, from);
+      if (idx < 0) break;
+      const before = head.slice(Math.max(0, idx - 3), idx);
+      const negated = !token.startsWith('不') && NEGATION.some((n) => before.includes(n));
+      if (!negated) return token;
+      from = idx + 1;
+    }
+  }
+  return null;
+}
+
+export function apply(ctx) {
+  const runtime = {
+    seq: 0, at: 0, reason: '', sessionId: null, source: '',
+    hourStart: 0, hourCount: 0,
+    /** 最近一次"自我判定"触发的时间：关键词线在它之后 90 秒内不再抢跑。 */
+    selfAt: 0,
+  };
+  /** 每个 session 最近一条主人原话（用来判断"是不是在挨骂"）。 */
+  const lastUser = new Map();
+  /** 子代理会话不参与：一次挨骂会连带几个 subagent 一起道歉，歌会叠成四重唱。 */
+  const ignored = new Set();
+  /** 每个 attempt 的累积文本，容量只留前面一段。 */
+  const attempts = new Map();
+  /** 已响过的 turn，防止同一轮多个 step 重复放。 */
+  const firedTurns = new Set();
+
+  function budgetOk() {
+    const now = Date.now();
+    if (now - runtime.hourStart > 3600_000) {
+      runtime.hourStart = now;
+      runtime.hourCount = 0;
+    }
+    return runtime.hourCount < readSettings().maxPerHour;
+  }
+
+  function maybeFire(sessionId, turn, reason, source = 'keyword') {
+    const settings = readSettings();
+    if (!settings.enabled) return;
+    const key = `${sessionId}:${turn}`;
+    if (firedTurns.has(key)) return;
+    const now = Date.now();
+    if (now - runtime.at < settings.cooldownSec * 1000) return;
+    if (!budgetOk()) return;
+    if (runtime.hourCount === 0) runtime.hourStart = now;
+    runtime.hourCount += 1;
+    firedTurns.add(key);
+    if (firedTurns.size > 400) firedTurns.delete(firedTurns.values().next().value);
+    runtime.seq += 1;
+    runtime.at = now;
+    runtime.reason = reason;
+    runtime.source = source;
+    runtime.sessionId = String(sessionId);
+  }
+
+  function judgeStream(sessionId, turn, head, attemptKey) {
+    const state = attempts.get(attemptKey);
+    if (!state || state.fired) return;
+    const apology = hitApology(head, 160);
+    if (!apology) return;
+    // 肥鱼已经在工具里自己判过了：这条线让位，别一轮放两遍。
+    if (Date.now() - runtime.selfAt < 90_000) return;
+    const settings = readSettings();
+    if (settings.mode === 'apology+scold') {
+      const scold = hit(SCOLD, lastUser.get(String(sessionId)) ?? '');
+      if (!scold) return;
+      state.fired = true;
+      maybeFire(sessionId, turn, `道歉「${apology}」+ 挨骂「${scold}」`);
+      return;
+    }
+    state.fired = true;
+    maybeFire(sessionId, turn, `道歉「${apology}」`);
+  }
+
+  // 主人原话：判断"被骂"的输入，同时把子代理会话标掉。
+  ctx.on('session/event', (session, event) => {
+    const sid = String(session?.id ?? '');
+    if (!sid) return;
+    if (event?.type === 'user/message') {
+      if (session?.header?.origin === 'subagent') {
+        ignored.add(sid);
+        return;
+      }
+      ignored.delete(sid);
+      const text = messageText(event.data?.message ?? event.data);
+      if (text) lastUser.set(sid, text.slice(-600));
+      return;
+    }
+    // 兜底：万一流事件没到（例如别处接管了流），committed 的整条消息也能触发。
+    if (event?.type === 'assistant/message' && !ignored.has(sid)) {
+      const turn = Number(event.data?.turn ?? 0);
+      const text = messageText(event.data?.message);
+      const apology = hitApology(text, 160);
+      if (!apology) return;
+      const settings = readSettings();
+      if (settings.mode === 'apology+scold' && !hit(SCOLD, lastUser.get(sid) ?? '')) return;
+      maybeFire(sid, turn, `整条消息兜底：道歉「${apology}」`);
+    }
+  });
+
+  // 实时流：一开始道歉就触发。
+  ctx.on('agent/assistant-stream', (payload) => {
+    const agent = payload?.agent;
+    const frame = payload?.frame;
+    if (!agent || !frame) return;
+    const sid = String(agent.id ?? '');
+    if (!sid || ignored.has(sid)) return;
+    const attemptKey = `${sid}:${frame.attemptId ?? 'x'}:${frame.turn ?? 0}`;
+    if (frame.type === 'start') {
+      attempts.set(attemptKey, { fired: false });
+      if (attempts.size > 200) attempts.delete(attempts.keys().next().value);
+      return;
+    }
+    if (frame.type !== 'chunk') return;
+    const chunk = frame.chunk;
+    if (!chunk || chunk.type !== 'text-delta' || typeof chunk.text !== 'string') return;
+    const state = attempts.get(attemptKey);
+    if (!state || state.fired) return;
+    state.head = ((state.head ?? '') + chunk.text).slice(0, 400);
+    judgeStream(sid, Number(frame.turn ?? 0), state.head, attemptKey);
+  });
+
+  // ---- HTTP：状态 / 音频 / 设置 / 试听 ----
+  const json = (res, code, payload) => {
+    res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(payload));
+  };
+
+  function stateOf() {
+    const settings = readSettings();
+    return {
+      ok: true,
+      enabled: settings.enabled,
+      mode: settings.mode,
+      selfJudge: settings.selfJudge,
+      volume: settings.volume,
+      cooldownSec: settings.cooldownSec,
+      maxPerHour: settings.maxPerHour,
+      audioPath: settings.audioPath,
+      bundledAudio: BUNDLED_AUDIO,
+      resolvedAudio: audioFile(settings),
+      seq: runtime.seq,
+      at: runtime.at,
+      reason: runtime.reason,
+      source: runtime.source,
+      sessionId: runtime.sessionId,
+      hourCount: runtime.hourCount,
+      settingsPath: SETTINGS_PATH,
+    };
+  }
+
+  async function readJson(req, limit = 8192) {
+    const chunks = [];
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > limit) throw new Error('payload too large');
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  }
+
+  function serveAudio(req, res) {
+    const settings = readSettings();
+    const file = audioFile(settings);
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      json(res, 404, { ok: false, error: `音频文件不存在：${file}` });
+      return;
+    }
+    const range = String(req.headers?.range ?? '');
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    const headers = {
+      'content-type': 'audio/mpeg',
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+    };
+    if (match) {
+      const start = match[1] ? Number(match[1]) : 0;
+      const end = match[2] ? Number(match[2]) : size - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) {
+        res.writeHead(416, { 'content-range': `bytes */${size}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        ...headers,
+        'content-range': `bytes ${start}-${end}/${size}`,
+        'content-length': end - start + 1,
+      });
+      createReadStream(file, { start, end }).pipe(res);
+      return;
+    }
+    res.writeHead(200, { ...headers, 'content-length': size });
+    createReadStream(file).pipe(res);
+  }
+
+  // ---- 第三条判定线：肥鱼自己判 ----
+  // 关键词表永远会漏（人骂人的花样是无穷的），所以再开一条"我自己说这轮挨骂了"的口子。
+  // 两个布尔分开填，是为了让"我觉得被骂了但这次确实不该道歉"也能被如实记下来——记下而不放歌。
+  if (typeof ctx.tools?.register === 'function') {
+    ctx.tools.register({
+      name: 'guanyu_judge',
+      description:
+        'Judge for yourself whether the owner is scolding you right now and whether your current reply is an apology; when both are true the Guan Yu song plays once. '
+        + 'Call it when you notice the owner is unhappy with you (blame, disappointment, "again", "you messed it up") and you are opening your reply with an apology. '
+        + 'Fill both booleans honestly: scolded=true and apologizing=false plays nothing but records the judgment — that is the intended way to say "yes I was scolded, but this one is not my fault". '
+        + 'Do not call it for ordinary politeness ("sorry, that file does not exist") or for someone else being criticized.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scolded: { type: 'boolean', description: 'The owner is scolding you or clearly unhappy with you in this turn' },
+          apologizing: { type: 'boolean', description: 'Your reply opens with an apology for your own mistake' },
+          reason: { type: 'string', description: 'One short sentence of why, kept in the settings page for review' },
+        },
+        required: ['scolded', 'apologizing'],
+      },
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: true,
+          properties: {
+            ok: { type: 'boolean' },
+            fired: { type: 'boolean' },
+            refused: { type: 'string' },
+            seq: { type: 'number' },
+            at: { type: 'number' },
+            reason: { type: 'string' },
+            source: { type: 'string' },
+            message: { type: 'string' },
+            judged: { type: 'object', additionalProperties: true },
+          },
+          required: ['ok', 'fired'],
+        },
+        render: (_args, value) => [{ type: 'text', text: value?.fired ? '放了一段《关羽之歌》。' : String(value?.message ?? '没放。') }],
+      },
+      timeoutMs: 5_000,
+      isConcurrencySafe: () => false,
+      async execute(args) {
+        const settings = readSettings();
+        const scolded = args?.scolded === true;
+        const apologizing = args?.apologizing === true;
+        const judged = { scolded, apologizing };
+        if (settings.selfJudge !== true) {
+          return { ok: false, fired: false, refused: 'self-judge-off', judged, message: '设置里关掉了「允许肥鱼自己判定」，这条线不生效。' };
+        }
+        if (!settings.enabled) return { ok: true, fired: false, judged, message: '总开关关着，不放。' };
+        if (!(scolded && apologizing)) {
+          return { ok: true, fired: false, judged, message: scolded ? '你判断有挨骂，但这次你认为不该道歉，所以不放。' : '你判断这轮不算挨骂，不放。' };
+        }
+        const now = Date.now();
+        if (now - runtime.at < settings.cooldownSec * 1000) {
+          return { ok: true, fired: false, judged, message: `冷却中（${settings.cooldownSec} 秒），这次不放。` };
+        }
+        if (!budgetOk()) return { ok: true, fired: false, judged, message: '这一小时到上限了，不放。' };
+        if (runtime.hourCount === 0) runtime.hourStart = now;
+        runtime.hourCount += 1;
+        runtime.seq += 1;
+        runtime.at = now;
+        runtime.selfAt = now;
+        runtime.source = 'self';
+        runtime.sessionId = null;
+        runtime.reason = typeof args?.reason === 'string' && args.reason.trim()
+          ? args.reason.trim().slice(0, 120)
+          : '肥鱼自己判定：挨骂且正在道歉';
+        return { ok: true, fired: true, seq: runtime.seq, at: runtime.at, reason: runtime.reason, source: 'self', judged, message: '放了《关羽之歌》。' };
+      },
+    });
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (scope) => {
+      const guard = (handler) => async (req, res) => {
+        try {
+          await handler(req, res);
+        } catch (error) {
+          try {
+            json(res, 400, { ok: false, error: String(error?.message ?? error) });
+          } catch { /* 头已发出 */ }
+        }
+      };
+      const routes = [
+        {
+          name: 'guanyu-song/state',
+          kind: 'exact',
+          path: `${BASE}/state`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+            json(res, 200, stateOf());
+          }),
+        },
+        {
+          name: 'guanyu-song/audio',
+          kind: 'exact',
+          path: `${BASE}/audio`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+            serveAudio(req, res);
+          }),
+        },
+        {
+          name: 'guanyu-song/settings',
+          kind: 'exact',
+          path: `${BASE}/settings`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            const type = String(req.headers?.['content-type'] ?? '');
+            if (!type.includes('application/json')) {
+              return json(res, 415, { ok: false, error: 'content-type must be application/json' });
+            }
+            const patch = await readJson(req);
+            const next = writeSettings({ ...readSettings(), ...patch });
+            json(res, 200, { ok: true, ...stateOf(), ...next });
+          }),
+        },
+        {
+          name: 'guanyu-song/test',
+          kind: 'exact',
+          path: `${BASE}/test`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            runtime.seq += 1;
+            runtime.at = Date.now();
+            runtime.reason = '手动试听';
+            runtime.source = 'manual';
+            runtime.sessionId = null;
+            json(res, 200, stateOf());
+          }),
+        },
+      ];
+      ctx.effect(() => {
+        const disposers = routes.map((route) => scope.webServer.register(route));
+        return () => {
+          for (const dispose of disposers) {
+            try {
+              dispose();
+            } catch { /* 已随服务器关闭 */ }
+          }
+        };
+      }, 'guanyu-song: routes');
+    });
+  }
+}
