@@ -88,57 +88,109 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function play(snapshot) {
+    // ---- 出声：优先 WebAudio ----
+    // 之前用 new Audio()，但"自动放"发生在轮询回调里，已经不是用户手势，Chrome 会拦。
+    // AudioContext 只要在任意一次真实点击里 resume 过，之后 off-gesture 也能出声。
+    var audioCtx = null;
+    var current = null; // { source, stopTimer }
+    var manualAt = 0;
+
+    function ctxOf() {
+      if (audioCtx) return audioCtx;
+      var C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return null;
       try {
-        var track = snapshot && snapshot.currentTrack ? '?track=' + encodeURIComponent(snapshot.currentTrack) : '';
-        if (audio) {
-          try {
-            audio.pause();
-          } catch (error) {
-            /* 没在放就无所谓 */
-          }
-        }
-        audio = new Audio(ROUTE + '/audio' + track);
-        audio.preload = 'auto';
-        audio.volume = typeof snapshot.volume === 'number' ? snapshot.volume : 0.7;
-        var rate = typeof snapshot.rate === 'number' && snapshot.rate > 0 ? snapshot.rate : 1;
-        try {
-          audio.playbackRate = rate;
-        } catch (error) {
-          /* 老浏览器不支持变速就按 1× 放 */
-        }
-        try {
-          audio.currentTime = 0;
-        } catch (error) {
-          /* 还没元数据，从头放即可 */
-        }
-        var started = audio.play();
-        if (started && typeof started.catch === 'function') {
-          started.catch(function (error) {
-            notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），点一次页面后就会正常。';
-            emit();
-          });
-        }
-        // 时长闸：按钟表时间停，倍速只改变"听到第几秒"。
-        if (stopTimer) {
-          clearTimeout(stopTimer);
-          stopTimer = null;
-        }
-        var secs = typeof snapshot.playSeconds === 'number' ? snapshot.playSeconds : 0;
-        if (secs > 0) {
-          stopTimer = setTimeout(function () {
-            try {
-              audio.pause();
-            } catch (error) {
-              /* 已经停了 */
-            }
-            stopTimer = null;
-          }, secs * 1000);
-        }
+        audioCtx = new C();
       } catch (error) {
-        notice = '播放失败：' + error;
-        emit();
+        audioCtx = null;
       }
+      return audioCtx;
+    }
+
+    function unlock() {
+      var ac = ctxOf();
+      if (ac && ac.state !== 'running') {
+        try {
+          ac.resume();
+        } catch (error) {
+          /* 还是被拦：下次点击再试 */
+        }
+      }
+    }
+
+    function stopCurrent() {
+      if (!current) return;
+      if (current.stopTimer) clearTimeout(current.stopTimer);
+      try {
+        current.source.stop();
+      } catch (error) {
+        /* 已经停了 */
+      }
+      current = null;
+    }
+
+    function playWithElement(track, volume, rate, secs) {
+      if (audio) {
+        try { audio.pause(); } catch (error) { /* 没在放 */ }
+      }
+      audio = new Audio(ROUTE + '/audio?track=' + encodeURIComponent(track));
+      audio.preload = 'auto';
+      audio.volume = volume;
+      try { audio.playbackRate = rate; } catch (error) { /* 不支持变速就 1× */ }
+      var started = audio.play();
+      if (started && typeof started.catch === 'function') {
+        started.catch(function (error) {
+          notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），点一次页面后就会正常。';
+          emit();
+        });
+      }
+      if (stopTimer) clearTimeout(stopTimer);
+      stopTimer = secs > 0
+        ? setTimeout(function () { try { audio.pause(); } catch (error) { /* 已停 */ } }, secs * 1000)
+        : null;
+    }
+
+    function play(snapshot) {
+      var track = snapshot && snapshot.currentTrack ? snapshot.currentTrack : 'guanyu';
+      var volume = typeof snapshot.volume === 'number' ? snapshot.volume : 0.7;
+      var rate = typeof snapshot.rate === 'number' && snapshot.rate > 0 ? snapshot.rate : 1;
+      var secs = typeof snapshot.playSeconds === 'number' ? snapshot.playSeconds : 0;
+      stopCurrent();
+      var ac = ctxOf();
+      if (!ac) {
+        playWithElement(track, volume, rate, secs);
+        return;
+      }
+      unlock();
+      fetch(ROUTE + '/audio?track=' + encodeURIComponent(track), { credentials: 'same-origin' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.arrayBuffer();
+        })
+        .then(function (buf) { return ac.decodeAudioData(buf); })
+        .then(function (decoded) {
+          var source = ac.createBufferSource();
+          source.buffer = decoded;
+          try { source.playbackRate.value = rate; } catch (error) { /* 不支持变速 */ }
+          var gain = ac.createGain();
+          gain.gain.value = volume;
+          source.connect(gain);
+          gain.connect(ac.destination);
+          var entry = { source: source, stopTimer: null };
+          current = entry;
+          source.onended = function () { if (current === entry) current = null; };
+          source.start(0);
+          if (secs > 0) {
+            entry.stopTimer = setTimeout(function () {
+              try { source.stop(); } catch (error) { /* 已停 */ }
+              if (current === entry) current = null;
+            }, secs * 1000);
+          }
+        })
+        .catch(function (error) {
+          notice = '播放失败：' + (error && error.message ? error.message : error);
+          emit();
+        });
     }
 
     function poll() {
@@ -151,7 +203,10 @@ window.__ModuleLoader__.load({
           lastAt = at;
           state = next;
           emit();
-          if (bumped && next.enabled === true) play(next);
+          if (bumped && next.enabled === true) {
+            // 手动试听那一刻已经在手势里起播了，这里别再放一遍。
+            if (!(next.source === 'manual' && Date.now() - manualAt < 4000)) play(next);
+          }
         })
         .catch(function () {
           /* 宿主路由还没起来：下一个周期再问 */
@@ -265,6 +320,9 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'gs-act',
                 onClick: function () {
+                  // 先在手势里起播（浏览器只认这一下），再让宿主记一次、把状态同步回来。
+                  manualAt = Date.now();
+                  play(state);
                   call('/test', 'POST', {}).then(function (res) {
                     if (res && res.data) { state = res.data; emit(); }
                   }).catch(function () {});
@@ -440,6 +498,23 @@ window.__ModuleLoader__.load({
         });
       } catch (error) {
         console.warn('[guanyu-song] settings page unavailable: ' + error);
+      }
+
+      // 任意一次真实点击/按键都解开 AudioContext：自动放歌发生在轮询回调里，没有手势。
+      try {
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          ctx.effect(function () {
+            document.addEventListener('pointerdown', unlock, true);
+            document.addEventListener('keydown', unlock, true);
+            return function () {
+              document.removeEventListener('pointerdown', unlock, true);
+              document.removeEventListener('keydown', unlock, true);
+              stopCurrent();
+            };
+          }, 'guanyu-song: 解锁音频');
+        }
+      } catch (error) {
+        console.warn('[guanyu-song] unlock unavailable: ' + error);
       }
 
       // 轮询只起一个；页面关掉时 ctx.effect 的清理函数会把它停掉。
