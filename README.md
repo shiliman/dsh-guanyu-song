@@ -53,14 +53,22 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 其它约束：同一轮只响一次、子代理会话（`origin === 'subagent'`）排除、自己判定后 90 秒内关键词不抢跑、
 浏览器拦截自动播放时设置页会写一行红字提示。
 
-## 音频与版权
+## 音频出处
 
-`assets/guanyu-song.mp3` 是 B 站 `BV16XdHYGExU`（江濬《新三国"神曲"〈关羽之歌〉》）那一段 1'20"，
-**源音轨只有 75 kbps**，转 192k 只是换了封装，声音补不回来。
+`assets/guanyu-song.mp3`（1,922,401 字节，1 分 20 秒）的来源：
 
-这首歌的著作权不属于本仓库。它在这里只作为**可运行的示例音频**，方便装上就能听到声音。
-如果你要对外分发、或权利人提出异议，删掉 `assets/guanyu-song.mp3` 即可——插件会在设置页提示音频缺失，
-填 `audioPath` 指向你自己的文件就恢复正常。正式的二次分发请自行确认授权。
+| 项 | 内容 |
+| --- | --- |
+| 曲目 | 《关羽之歌》 |
+| 作曲 | 赵季平（2010 版电视剧《三国》角色配乐） |
+| 本仓库所用录音 | B 站视频 `BV16XdHYGExU`，标题《新三国"神曲"〈关羽之歌〉》，UP 主 **江濬**，时长 1:20 |
+| 原始链接 | <https://www.bilibili.com/video/BV16XdHYGExU> |
+| 抓取方式 | 2026-11-30 调 B 站 `x/player/playurl` 取该视频 dash 音轨中码率最高者（**源音轨 75 kbps**），ffmpeg 转成 192 kbps mp3；没有做提升音质的处理，转码只换了封装 |
+| 同曲其它可得版本（未收录） | `BV1vqBkBrEzy`（风生菌 SUNO 版，2:26）、`BV1KYycBdE8a`（3:14） |
+
+这首歌的著作权不属于本仓库，音频文件也不在 MIT 授权范围内。它在这里只作为**可运行的示例音频**，
+方便装上就能听到声音。如果你要对外分发、或权利人提出异议，删掉 `assets/guanyu-song.mp3` 即可——
+插件会在设置页提示音频缺失，填 `audioPath` 指向你自己的文件就恢复正常。正式的二次分发请自行确认授权。
 
 想换别的一首：把文件放到任意本地路径，设置页「音频文件」填绝对路径。
 
@@ -89,7 +97,7 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 index.js            宿主：检测（关键词 / 自我判定）+ 工具 + 四条路由 + 配置读写
 client.js           客户端：设置页 + 轮询 + <audio>
 package.json        dsh.bundle.patch / dsh.client / exports
-cordis.patch.yml    插一行 { id: guanyu-song }
+cordis.patch.yml    插一行 { id: dsh-guanyu-song }
 locale/zh.json      文案
 locale/en.json
 icon.svg
