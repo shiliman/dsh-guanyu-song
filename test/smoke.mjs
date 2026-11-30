@@ -5,7 +5,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from '
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 
 const SETTINGS = join(homedir(), '.dsh', 'guanyu-song.json');
 const backup = existsSync(SETTINGS) ? readFileSync(SETTINGS, 'utf8') : null;
@@ -102,7 +102,7 @@ async function state() {
 
 // ---- 1. 默认关：什么也不响 ----
 setCfg({ enabled: false });
-ok('六条路由都挂上（state/media/audio/client/settings/test）', routes.size === 6, [...routes.keys()].join(','));
+ok('九条路由都挂上（state/media/audio/client/tracks×3/settings/test）', routes.size === 9, [...routes.keys()].join(','));
 say('你又搞错了');
 turnStart(1);
 delta(1, '对不起，是我没检查');
@@ -264,6 +264,64 @@ const pitchBad = (setCfg({ pitchMode: 'nope' }), await state());
 ok('不认识的音高模式回落到不变调', pitchBad.pitchMode === 'keep');
 setCfg({ playSeconds: 0, rate: 1 });
 
+
+// ---- 13. 自己上传的曲目：传 → 列表 → 播放 → 停用 → 改名 → 删 ----
+const fakeAudio = Buffer.alloc(4096, 7);
+function upload(name, buf) {
+  const req = Readable.from([buf]);
+  req.method = 'POST';
+  req.headers = { 'x-gs-name': encodeURIComponent(name) };
+  const res = fakeRes();
+  return Promise.resolve(routes.get('/guanyu-song/tracks/upload').handler(req, res)).then(() => JSON.parse(res.out.body));
+}
+function postJson(path, body) {
+  const req = Readable.from([Buffer.from(JSON.stringify(body))]);
+  req.method = 'POST';
+  req.headers = { 'content-type': 'application/json' };
+  const res = fakeRes();
+  return Promise.resolve(routes.get(path).handler(req, res)).then(() => JSON.parse(res.out.body));
+}
+{
+  const bad = await upload('notes.txt', Buffer.from('hello'));
+  ok('不认的文件类型被拒（带上允许的扩展名）', bad.ok === false && /不认这种文件/.test(String(bad.error)), JSON.stringify(bad).slice(0, 200));
+
+  const up = await upload('我的测试音频.mp3', fakeAudio);
+  ok('上传成功并进入清单', up.ok === true && up.tracks.length === 5 && up.tracks[4].title === '我的测试音频', JSON.stringify(up.tracks.map((t) => t.title)));
+  const mine = up.tracks[4];
+  ok('上传的标成音频、默认启用、文件落在 customDir', mine.kind === 'audio' && mine.enabled === true && existsSync(join(up.customDir, mine.file)), JSON.stringify(mine));
+  ok('上传的文件字节一致', existsSync(join(up.customDir, mine.file)) && readFileSync(join(up.customDir, mine.file)).length === fakeAudio.length);
+
+  const play = await callMedia(mine.id, 'bytes=0-1023');
+  ok('自己传的音频也能走媒资路由（audio/mpeg + 206）', play.code === 206 && play.bytes === 1024 && String(play.headers['content-type']).startsWith('audio/mpeg'), JSON.stringify(play).slice(0, 200));
+
+  // 停用后随机模式不应该抽到它
+  const off = await postJson('/guanyu-song/tracks', { id: mine.id, enabled: false });
+  const offRow = off.tracks.find((t) => t.id === mine.id);
+  ok('停用后列表里标记为已停用', off.ok === true && offRow && offRow.enabled === false && /已停用/.test(offRow.label), JSON.stringify(offRow));
+  setCfg({ trackMode: 'random' });
+  let hitOff = false;
+  for (let i = 0; i < 200; i += 1) {
+    await routes.get('/guanyu-song/test').handler({ method: 'POST', headers: {} }, fakeRes());
+    if ((await state()).currentTrack === mine.id) hitOff = true;
+  }
+  ok('停用的曲目不参与随机（200 次没抽到）', hitOff === false);
+  setCfg({ trackMode: 'pick', track: mine.id });
+  const pickMine = await state();
+  // 注意：currentTrack 是"最近一次真放的那首"（上一段随机抽过），配置项看 track。
+  ok('停用的曲目仍可在挑选模式里指定', pickMine.track === mine.id, JSON.stringify({ track: pickMine.track, currentTrack: pickMine.currentTrack }));
+
+  const renamed = await postJson('/guanyu-song/tracks', { id: mine.id, title: '改过的名字', enabled: true });
+  ok('可以改标题并重新启用', renamed.tracks.find((t) => t.id === mine.id)?.title === '改过的名字');
+
+  const del = await postJson('/guanyu-song/tracks/delete', { id: mine.id });
+  ok('删除后清单回到四首', del.ok === true && del.tracks.length === 4);
+  ok('删除会连文件一起删掉', !existsSync(join(del.customDir, mine.file)));
+  const delBuiltin = await postJson('/guanyu-song/tracks/delete', { id: 'guanyu' });
+  ok('内置曲目不能删，只能停用', delBuiltin.ok === false && /内置曲目不能删/.test(String(delBuiltin.error)), JSON.stringify(delBuiltin).slice(0, 160));
+  const delMissing = await postJson('/guanyu-song/tracks/delete', { id: 'c-nope-0' });
+  ok('删不存在的曲目报 404 语义', delMissing.ok === false, JSON.stringify(delMissing).slice(0, 160));
+  setCfg({ track: 'guanyu', trackMode: 'pick' });
+}
 
 // ---- 还原现场 ----
 if (backup === null) {

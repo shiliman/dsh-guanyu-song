@@ -40,6 +40,14 @@ window.__ModuleLoader__.load({
       '.gs-range{width:100%;accent-color:var(--dsw-alias-accent,#4d7cfe)}',
       '.gs-foot{color:var(--dsw-alias-label-tertiary,#8b93a1);font-size:12px;margin:0}',
       '.gs-warn{color:#b42318;font-size:12px}',
+      // ---- 我的曲目（上传 / 清单）----
+      '.gs-file{display:none}',
+      '.gs-filelabel{display:inline-flex;align-items:center;gap:6px}',
+      '.gs-rows{display:flex;flex-direction:column;gap:6px;margin-top:4px}',
+      '.gs-row{display:flex;gap:10px;align-items:center;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1,#e9ecf1)}',
+      '.gs-row:first-child{border-top:none}',
+      '.gs-row-name{display:flex;align-items:center;gap:6px;min-width:0;flex:1;word-break:break-all}',
+      '.gs-row-input{max-width:230px}',
       // ---- MV 背景层 ----
       // 铺在整窗最底下（z-index:-1），把应用底色临时改成透明才看得见；播完把底色还原。
       '.gs-mv{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:#000;opacity:0;transition:opacity .45s ease}',
@@ -180,7 +188,7 @@ window.__ModuleLoader__.load({
     }
 
     // 页面自报：宿主把它记在 /state.client 里。排障时能一眼看出"新客户端有没有加载、MV 卡在哪一步"。
-    var CLIENT_VERSION = '0.3.0';
+    var CLIENT_VERSION = '0.4.0';
     function report(stage, detail) {
       try {
         call('/client', 'POST', { v: CLIENT_VERSION, stage: stage, detail: detail || '' }).catch(function () {});
@@ -486,12 +494,44 @@ window.__ModuleLoader__.load({
       return '原因未记录';
     }
 
+    // 自己传一首：文件原始字节直接当请求体，文件名走头，省掉 multipart。
+    function uploadTrack(file) {
+      return fetch(ROUTE + '/tracks/upload', {
+        method: 'POST',
+        headers: { 'x-gs-name': encodeURIComponent(file.name) },
+        body: file,
+      }).then(function (res) {
+        return res.json().then(function (data) { return { status: res.status, data: data }; });
+      });
+    }
+
+    // 改标题 / 启停 / 删除：都走同一个回执口径（宿主回的 state 就是新真值）。
+    function trackAction(path, body) {
+      return call(path, 'POST', body).then(function (res) {
+        if (!res || res.status !== 200 || !res.data || res.data.ok !== true) {
+          notice = '操作失败：' + ((res && res.data && res.data.error) || (res && res.status) || '未知错误');
+          emit();
+          return;
+        }
+        notice = '';
+        state = res.data;
+        emit();
+      }).catch(function (error) {
+        notice = '操作失败：' + error;
+        emit();
+      });
+    }
+
     function Panel() {
       var h = R().createElement;
       var pair = R().useState(state);
       var view = pair[0];
       var setView = pair[1];
       var draftPair = R().useState({ cooldownSec: '', maxPerHour: '', audioPath: '', playSeconds: '' });
+      // 上传中的提示（"上传中 2/3：xxx.mp4"）：空串 = 没在传。
+      var upPair = R().useState('');
+      var uploadNote = upPair[0];
+      var setUploadNote = upPair[1];
       var draft = draftPair[0];
       var setDraft = draftPair[1];
 
@@ -519,10 +559,10 @@ window.__ModuleLoader__.load({
       var tracks = Array.isArray(s.tracks) && s.tracks.length
         ? s.tracks
         : [
-          { id: 'guanyu', title: '关羽之歌', kind: 'audio', label: '关羽之歌（音频）', file: 'guanyu-song-audio.mp3' },
-          { id: 'see-you-again', title: 'See You Again', kind: 'audio', label: 'See You Again（音频）', file: 'see-you-again-audio.mp3' },
-          { id: 'zhu-zhi-hua', title: '竹之花', kind: 'audio', label: '竹之花（音频）', file: 'zhu-zhi-hua-audio.mp3' },
-          { id: 'rickroll', title: 'Never Gonna Give You Up', kind: 'video', label: 'Never Gonna Give You Up（MV）', file: 'rickroll-mv.mp4' },
+          { id: 'guanyu', title: '关羽之歌', kind: 'audio', builtin: true, enabled: true, label: '关羽之歌（音频）', file: 'guanyu-song-audio.mp3' },
+          { id: 'see-you-again', title: 'See You Again', kind: 'audio', builtin: true, enabled: true, label: 'See You Again（音频）', file: 'see-you-again-audio.mp3' },
+          { id: 'zhu-zhi-hua', title: '竹之花', kind: 'audio', builtin: true, enabled: true, label: '竹之花（音频）', file: 'zhu-zhi-hua-audio.mp3' },
+          { id: 'rickroll', title: 'Never Gonna Give You Up', kind: 'video', builtin: true, enabled: true, label: 'Never Gonna Give You Up（MV）', file: 'rickroll-mv.mp4' },
         ];
       var selMeta = null;
       for (var ti = 0; ti < tracks.length; ti += 1) if (tracks[ti].id === trackId) selMeta = tracks[ti];
@@ -602,7 +642,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'gs-card' },
           h('div', { className: 'gs-main' },
             h('div', { className: 'gs-title' }, '放哪一首'),
-            h('div', { className: 'gs-desc' }, '挑选模式固定放下面选中的那首（默认《关羽之歌》）；随机模式每次触发从内置几首里抽一首，抽到哪首看上面「上次」那行。'),
+            h('div', { className: 'gs-desc' }, '挑选模式固定放下面选中的那首（默认《关羽之歌》）；随机模式每次触发从「启用着的那几首」里抽——内置的、自己传的都算一个池子，停用的不参与，抽到哪首看上面「上次」那行。'),
             h('div', { className: 'gs-acts' },
               h('label', { className: 'gs-field' },
                 h('span', { className: 'gs-label' }, '模式'),
@@ -628,6 +668,86 @@ window.__ModuleLoader__.load({
             selMeta && selMeta.kind === 'video'
               ? h('div', { className: 'gs-hint' }, '当前曲目：' + (selMeta.file || '') + ' —— 会切背景。')
               : null),
+          null),
+
+        h('div', { className: 'gs-card' },
+          h('div', { className: 'gs-main' },
+            h('div', { className: 'gs-title' }, '我的曲目',
+              h('span', { className: 'gs-hint' }, '内置 + 自己传的，共 ' + tracks.length + ' 首')),
+            h('div', { className: 'gs-desc' },
+              '传自己的音频或 MV（mp3/wav/m4a/aac/ogg/flac、mp4/webm/mov/m4v，单个 ≤300 MB）。传完出现在上面「曲目」下拉里；下面「停用」的不参与随机模式，随机模式就是从启用着的那几首里抽。'),
+            h('div', { className: 'gs-acts' },
+              h('label', { className: 'gs-act gs-filelabel' },
+                uploadNote || '上传音频 / MV',
+                h('input', {
+                  className: 'gs-file', type: 'file', multiple: true,
+                  accept: 'audio/*,video/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.webm,.mov,.m4v',
+                  onClick: function (e) { e.target.value = ''; },
+                  onChange: function (e) {
+                    var files = Array.prototype.slice.call(e.target.files || []);
+                    e.target.value = '';
+                    if (!files.length) return;
+                    var i = 0;
+                    var step = function () {
+                      if (i >= files.length) { setUploadNote(''); return; }
+                      var file = files[i];
+                      i += 1;
+                      setUploadNote('上传中 ' + i + '/' + files.length + '：' + file.name);
+                      uploadTrack(file).then(function (res) {
+                        if (!res || !res.data || res.data.ok !== true) {
+                          notice = '上传失败：' + ((res && res.data && res.data.error) || (res && res.status) || '未知错误');
+                          setUploadNote('');
+                          emit();
+                          return;
+                        }
+                        notice = '';
+                        state = res.data;
+                        emit();
+                        step();
+                      }).catch(function (error) {
+                        notice = '上传失败：' + error;
+                        setUploadNote('');
+                        emit();
+                      });
+                    };
+                    step();
+                  },
+                })),
+              uploadNote ? h('span', { className: 'gs-hint' }, '正在写盘，别关页面') : null),
+            h('div', { className: 'gs-rows' },
+              tracks.map(function (t) {
+                return h('div', { className: 'gs-row', key: t.id },
+                  h('span', { className: 'gs-row-name' },
+                    t.builtin
+                      ? t.title
+                      : h('input', {
+                        className: 'gs-input gs-row-input', type: 'text', value: t.title, maxLength: 60,
+                        onChange: function (e) {
+                          var v = e.target.value;
+                          var next = tracks.map(function (x) { return x.id === t.id ? Object.assign({}, x, { title: v }) : x; });
+                          state = Object.assign({}, state, { tracks: next });
+                          emit();
+                        },
+                        onBlur: function (e) {
+                          var v = String(e.target.value || '').trim();
+                          if (v) trackAction('/tracks', { id: t.id, title: v });
+                        },
+                      }),
+                    h('span', { className: 'gs-hint' }, ' ' + (t.kind === 'video' ? 'MV' : '音频') + (t.builtin ? ' · 内置' : ''))),
+                  h('button', {
+                    type: 'button',
+                    className: 'gs-act' + (t.enabled ? ' gs-act-on' : ''),
+                    onClick: function () { trackAction('/tracks', { id: t.id, enabled: !t.enabled }); },
+                  }, t.enabled ? '启用中' : '已停用'),
+                  t.builtin ? null : h('button', {
+                    type: 'button', className: 'gs-act',
+                    onClick: function () {
+                      if (typeof window !== 'undefined' && window.confirm && !window.confirm('删掉《' + t.title + '》？文件会一起删。')) return;
+                      trackAction('/tracks/delete', { id: t.id });
+                    },
+                  }, '删除'));
+              })),
+            h('div', { className: 'gs-hint' }, '文件存在：' + (s.customDir || '~/.dsh/guanyu-song-media') + '（插件目录不放，升级时会被换掉）')),
           null),
 
         h('div', { className: 'gs-card' },

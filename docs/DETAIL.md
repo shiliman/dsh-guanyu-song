@@ -54,8 +54,10 @@
 | 音量 | `volume` | 0–1，默认 0.7 |
 | 播放时长（秒，0 = 整首） | `playSeconds` | 默认 0；按钟表时间停，夹在 0–600 |
 | 倍速 | `rate` | 默认 1；拖动调，夹在 0.1–5.0、按 0.1 取整 |
-| 模式 | `trackMode` | `pick`（挑选模式，默认）/ `random`（每次触发从内置四首里随机抽一首；抽中的那首记在 `currentTrack`，设置页「上次」那行能看到） |
-| 曲目 | `track` | 挑选模式下放哪首：`guanyu`（默认《关羽之歌》）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV，会切背景）；不认识的值回落到 `guanyu` |
+| 模式 | `trackMode` | `pick`（挑选模式，默认）/ `random`（每次触发从**所有启用的曲目**——内置 + 自己传的——随机抽一首；抽中的那首记在 `currentTrack`，设置页「上次」那行能看到） |
+| 曲目 | `track` | 挑选模式下放哪首：`guanyu`（默认《关羽之歌》）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV，会切背景）/ 自己传的 `c-…`；不认识的值回落到 `guanyu` |
+| 我的曲目 | `custom` | 自己传的列表 `{id,title,kind,file,enabled}`；每行可改标题（失焦保存）、启停、删除（连文件） |
+| 停用的内置曲目 | `muted` | 内置曲目 id 数组；停用后随机模式不抽它，挑选模式仍可指定 |
 | 音高 | `pitchMode` | 默认 `keep`＝变速不变调（`<audio>.preservesPitch=true`）；`shift`＝关掉它，音高随倍速升（2× 高八度、4× 高两个八度） |
 | 两次之间至少隔（秒） | `cooldownSec` | 默认 20 |
 | 每小时最多（次） | `maxPerHour` | 默认 12 |
@@ -74,6 +76,32 @@
 
 想换别的一首（比如 B 站 3:14 那版赵季平的角色配乐）：
 把文件放到任意本地路径 → 设置页「音频文件」填那个路径 → 生效路径会显示在下面一行。
+
+## 自己传的曲目
+
+设置页「我的曲目」里可以拖拽/选择文件上传，规则：
+
+- 认的扩展名：音频 `mp3/wav/m4a/aac/ogg/oga/flac`，视频 `mp4/webm/mov/m4v/ogv`；按扩展名判类型（不看 MIME），不认识的直接 400 并把允许的扩展名列出来。
+- 单个 ≤300 MB（超过 413）、最多 30 首（超过 409）。
+- 落盘 `~/.dsh/guanyu-song-media/`，文件名 `<id>.<ext>`；`id` 形如 `c-<36 进制时间戳>-<6 位随机>`，只用来自动命名，和磁盘路径无关（`file` 字段只存文件名，挡掉路径穿越）。
+- 传完就是一条普通曲目：挑选模式能选，随机模式的池子也包含它（除非停用）。
+- 删一条会连磁盘文件一起删；如果删的正好是挑选模式选中的那首，回落 `guanyu`。内置曲目不能删，只能停用。
+
+## 接口
+
+| 路由 | 方法 | 说明 |
+| --- | --- | --- |
+| `/guanyu-song/state` | GET | 设置 + 曲目清单（`tracks`）+ 最近触发（`seq/at/reason/source`）+ 页面自报 |
+| `/guanyu-song/media` | GET | `?track=<id>` 送媒资，按曲目给 `audio/mpeg` 或 `video/mp4`，支持 `Range`（206 / 416） |
+| `/guanyu-song/audio` | GET | `/media` 的旧别名（0.2.x 页面还在用） |
+| `/guanyu-song/client` | POST | 页面自报 `{v,stage,detail}`，只读状态，排障用 |
+| `/guanyu-song/settings` | POST | JSON 局部更新 |
+| `/guanyu-song/test` | POST | 试听一次（`seq`+1，`source=manual`） |
+| `/guanyu-song/tracks` | POST | `{id,title?,enabled?}`；内置的只接受 `enabled`（写进 `muted`） |
+| `/guanyu-song/tracks/upload` | POST | 请求体就是文件字节；`x-gs-name: <URI 编码的文件名>` |
+| `/guanyu-song/tracks/delete` | POST | `{id}`，删记录 + 文件 |
+
+一律 `cache-control: no-store`；非 JSON 的 POST 回 415。
 
 ## 已知边界
 

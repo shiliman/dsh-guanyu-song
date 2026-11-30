@@ -10,7 +10,7 @@
  * 为什么不用 SSE：webServer 的路由是普通 http handler，但 DSH 前端中间层是否逐块 flush 不确定，
  * 轮询一个本地路由（1.5s / 几百字节）代价可以忽略，且失败可见；换 SSE 要先把链路上每一层都验过。
  */
-import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,26 +39,80 @@ const TRACKS = [
 ];
 const TRACK_IDS = TRACKS.map((track) => track.id);
 const MEDIA_TYPES = { audio: 'audio/mpeg', video: 'video/mp4' };
+/** 自己上传的音频/MV 放这里（不放进插件目录：插件目录升级时会被整个换掉）。 */
+const CUSTOM_DIR = join(homedir(), '.dsh', 'guanyu-song-media');
+const AUDIO_EXT = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'oga', 'flac'];
+const VIDEO_EXT = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
+const MAX_CUSTOM = 30;
+const MAX_UPLOAD = 300 * 1024 * 1024;
 
-function trackOf(id) {
-  return TRACKS.find((track) => track.id === id) ?? TRACKS[0];
+/** 上传列表里的一条：id 形如 c-<时间戳>-<随机>，file 只存文件名（挡掉路径穿越）。 */
+function sanitizeCustom(input) {
+  const list = Array.isArray(input) ? input : [];
+  const out = [];
+  for (const item of list) {
+    const id = typeof item?.id === 'string' ? item.id.trim() : '';
+    const file = typeof item?.file === 'string' ? item.file.trim() : '';
+    const kind = item?.kind === 'video' ? 'video' : 'audio';
+    if (!/^c-[a-z0-9]+-[a-z0-9]+$/i.test(id)) continue;
+    if (!/^[a-z0-9._-]+$/i.test(file) || file.startsWith('.')) continue;
+    const title = typeof item?.title === 'string' && item.title.trim()
+      ? item.title.trim().slice(0, 60)
+      : file.replace(/\.[^.]+$/, '').slice(0, 40);
+    out.push({ id, title, kind, file, enabled: item?.enabled !== false });
+    if (out.length >= MAX_CUSTOM) break;
+  }
+  return out;
 }
 
-/** 曲目清单给客户端用：文件名后面直接标「音频 / MV」，界面上不再另做区分。 */
-function trackList() {
+function builtinTracks(settings) {
+  const muted = new Set(Array.isArray(settings?.muted) ? settings.muted : []);
   return TRACKS.map((track) => ({
-    id: track.id,
-    title: track.title,
-    kind: track.kind,
-    label: `${track.title}（${track.kind === 'video' ? 'MV' : '音频'}）`,
-    file: fileURLToPath(track.url).split(/[\\/]/).pop(),
+    id: track.id, title: track.title, kind: track.kind, builtin: true, enabled: !muted.has(track.id),
   }));
 }
 
-/** 随机模式在"触发那一刻"抽一次，避免同一段播放中途换歌。 */
+function customTracks(settings) {
+  return sanitizeCustom(settings?.custom).map((track) => ({ ...track, builtin: false }));
+}
+
+function trackFileName(track) {
+  if (!track.builtin) return track.file;
+  const found = TRACKS.find((item) => item.id === track.id) ?? TRACKS[0];
+  return fileURLToPath(found.url).split(/[\\/]/).pop();
+}
+
+/** 全部曲目（内置 + 自己的）：界面上的清单、随机模式的池子都用它。 */
+function trackList(settings) {
+  return [...builtinTracks(settings), ...customTracks(settings)].map((track) => ({
+    id: track.id,
+    title: track.title,
+    kind: track.kind,
+    builtin: track.builtin,
+    enabled: track.enabled,
+    label: `${track.title}（${track.kind === 'video' ? 'MV' : '音频'}）${track.enabled ? '' : ' · 已停用'}`,
+    file: trackFileName(track),
+  }));
+}
+
+function trackOf(id, settings) {
+  return trackList(settings).find((track) => track.id === id)
+    ?? TRACKS.find((track) => track.id === 'guanyu');
+}
+
+/** 随机模式在"触发那一刻"抽一次，避免同一段播放中途换歌；池子只放启用的。 */
 function pickTrack(settings) {
-  if (settings.trackMode !== 'random') return trackOf(settings.track).id;
-  return TRACK_IDS[Math.floor(Math.random() * TRACK_IDS.length)];
+  if (settings.trackMode !== 'random') return trackOf(settings.track, settings).id;
+  const pool = trackList(settings).filter((track) => track.enabled).map((track) => track.id);
+  return pool.length ? pool[Math.floor(Math.random() * pool.length)] : 'guanyu';
+}
+
+/** 曲目 → 磁盘上的文件：内置的走曲包，自己传的走 ~/.dsh/guanyu-song-media。 */
+function mediaPathOf(trackId, settings) {
+  const track = trackList(settings).find((item) => item.id === trackId);
+  if (track && track.builtin === false) return join(CUSTOM_DIR, track.file);
+  const builtin = TRACKS.find((item) => item.id === (track?.id ?? TRACKS[0].id)) ?? TRACKS[0];
+  return builtin.kind === 'video' ? fileURLToPath(builtin.url) : audioFile(settings, builtin.id);
 }
 
 const DEFAULTS = {
@@ -80,6 +134,10 @@ const DEFAULTS = {
   cooldownSec: 20,
   maxPerHour: 12,
   audioPath: '',
+  // 自己上传的曲目：[{id,title,kind,file,enabled}]，文件在 ~/.dsh/guanyu-song-media。
+  custom: [],
+  // 被停用的内置曲目 id：随机模式不会抽到它们。
+  muted: [],
 };
 
 // 道歉信号：只在前 160 字里找 —— 一开始认错才算"开始道歉"，补救一段之后再提不算。
@@ -110,6 +168,11 @@ function sanitize(input) {
     const v = Number(n);
     return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback;
   };
+  const custom = sanitizeCustom(input?.custom);
+  const known = new Set([...TRACK_IDS, ...custom.map((track) => track.id)]);
+  const muted = (Array.isArray(input?.muted) ? input.muted : [])
+    .filter((id) => TRACK_IDS.includes(id))
+    .slice(0, TRACK_IDS.length);
   return {
     enabled: input?.enabled === true,
     mode: input?.mode === 'apology' ? 'apology' : 'apology+scold',
@@ -118,11 +181,13 @@ function sanitize(input) {
     playSeconds: Math.round(clamp(input?.playSeconds, 0, 600, DEFAULTS.playSeconds)),
     rate: Math.round(clamp(input?.rate, 0.1, 5, DEFAULTS.rate) * 10) / 10,
     trackMode: input?.trackMode === 'random' ? 'random' : 'pick',
-    track: TRACK_IDS.includes(input?.track) ? input.track : DEFAULTS.track,
+    track: known.has(input?.track) ? input.track : DEFAULTS.track,
     pitchMode: input?.pitchMode === 'shift' ? 'shift' : 'keep',
     cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
     maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
     audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',
+    custom,
+    muted,
   };
 }
 
@@ -135,9 +200,12 @@ function writeSettings(next) {
 }
 
 function audioFile(settings, trackId) {
+  const builtin = TRACKS.find((item) => item.id === (trackId ?? settings.track)) ?? TRACKS[0];
+  const bundled = fileURLToPath(builtin.url);
+  if (builtin.kind !== 'audio') return bundled;
   return settings.audioPath && statSync(settings.audioPath, { throwIfNoEntry: false })?.isFile()
     ? settings.audioPath
-    : fileURLToPath(trackOf(trackId ?? settings.track).url);
+    : bundled;
 }
 
 /** 消息内容 → 纯文本（只接文本块，图片/文件块不算）。 */
@@ -302,6 +370,7 @@ export function apply(ctx) {
 
   function stateOf() {
     const settings = readSettings();
+    const current = trackOf(runtime.track ?? settings.track, settings);
     return {
       ok: true,
       enabled: settings.enabled,
@@ -313,14 +382,15 @@ export function apply(ctx) {
       trackMode: settings.trackMode,
       pitchMode: settings.pitchMode,
       track: settings.track,
-      tracks: trackList(),
-      currentTrack: trackOf(runtime.track ?? settings.track).id,
-      currentTitle: trackOf(runtime.track ?? settings.track).title,
+      tracks: trackList(settings),
+      currentTrack: current.id,
+      currentTitle: current.title,
       cooldownSec: settings.cooldownSec,
       maxPerHour: settings.maxPerHour,
       audioPath: settings.audioPath,
       bundledAudio: BUNDLED_AUDIO,
-      resolvedAudio: audioFile(settings, runtime.track ?? settings.track),
+      resolvedAudio: mediaPathOf(current.id, settings),
+      customDir: CUSTOM_DIR,
       seq: runtime.seq,
       at: runtime.at,
       reason: runtime.reason,
@@ -343,19 +413,17 @@ export function apply(ctx) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
   }
 
-  /** 送内置媒资：音频给 <audio>，MV 给背景层的 <video>，都支持 Range（视频要拖动/分段解码）。 */
+  /** 送媒资：音频给 <audio>，MV 给背景层的 <video>，都支持 Range（视频要拖动/分段解码）。 */
   function serveMedia(req, res) {
     const settings = readSettings();
-    // 客户端播放时会带上这一次的曲目（?track=xxx）；没带就按当前 config 走。
+    // 客户端播放时会带上这一次的曲目（?track=xxx，内置或自己传的都行）；没带就按当前 config 走。
     let wanted = runtime.track ?? settings.track;
     try {
       const track = new URL(String(req.url ?? ''), 'http://127.0.0.1').searchParams.get('track');
-      if (track && TRACK_IDS.includes(track)) wanted = track;
+      if (track && trackList(settings).some((item) => item.id === track)) wanted = track;
     } catch { /* URL 解析不了就用默认曲目 */ }
-    const trackDef = trackOf(wanted);
-    const file = trackDef.kind === 'video'
-      ? fileURLToPath(trackDef.url)
-      : audioFile(settings, wanted);
+    const trackDef = trackOf(wanted, settings);
+    const file = mediaPathOf(trackDef.id, settings);
     let size = 0;
     try {
       size = statSync(file).size;
@@ -523,6 +591,104 @@ export function apply(ctx) {
               at: Date.now(),
             };
             json(res, 200, { ok: true });
+          }),
+        },
+        {
+          // 自己传一首：请求体就是文件原始字节，文件名走 x-gs-name（URI 编码），避免 multipart 依赖。
+          name: 'guanyu-song/tracks-upload',
+          kind: 'exact',
+          path: `${BASE}/tracks/upload`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            let name = '';
+            try {
+              name = decodeURIComponent(String(req.headers?.['x-gs-name'] ?? ''));
+            } catch { name = ''; }
+            const chunks = [];
+            let total = 0;
+            for await (const chunk of req) {
+              total += chunk.length;
+              if (total > MAX_UPLOAD) return json(res, 413, { ok: false, error: `单个文件最大 ${Math.floor(MAX_UPLOAD / 1048576)} MB` });
+              chunks.push(chunk);
+            }
+            const buf = Buffer.concat(chunks);
+            if (!buf.length) return json(res, 400, { ok: false, error: '空文件' });
+            const ext = (name.split('.').pop() ?? '').toLowerCase();
+            const kind = VIDEO_EXT.includes(ext) ? 'video' : AUDIO_EXT.includes(ext) ? 'audio' : null;
+            if (!kind) {
+              return json(res, 400, { ok: false, error: `不认这种文件：${ext || '没有扩展名'}（音频 mp3/wav/m4a/aac/ogg/flac，视频 mp4/webm/mov/m4v）` });
+            }
+            const settings = readSettings();
+            if (settings.custom.length >= MAX_CUSTOM) return json(res, 409, { ok: false, error: `最多存 ${MAX_CUSTOM} 首，先删几个` });
+            mkdirSync(CUSTOM_DIR, { recursive: true });
+            const id = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+            const file = `${id}.${ext}`;
+            writeFileSync(join(CUSTOM_DIR, file), buf);
+            const title = name.replace(/\.[^.]+$/, '').slice(0, 60) || file;
+            writeSettings({ ...settings, custom: [...settings.custom, { id, title, kind, file, enabled: true }] });
+            json(res, 200, { ok: true, id, title, kind, bytes: buf.length, ...stateOf() });
+          }),
+        },
+        {
+          // 改一条：自己的改标题/启用，内置的只改启用（停用后随机模式不会再抽到）。
+          name: 'guanyu-song/tracks-update',
+          kind: 'exact',
+          path: `${BASE}/tracks`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            const type = String(req.headers?.['content-type'] ?? '');
+            if (!type.includes('application/json')) {
+              return json(res, 415, { ok: false, error: 'content-type must be application/json' });
+            }
+            const body = await readJson(req, 4096);
+            const id = String(body?.id ?? '');
+            const settings = readSettings();
+            if (TRACK_IDS.includes(id)) {
+              const muted = new Set(settings.muted);
+              if (body?.enabled === true) muted.delete(id);
+              else if (body?.enabled === false) muted.add(id);
+              writeSettings({ ...settings, muted: [...muted] });
+              return json(res, 200, { ok: true, ...stateOf() });
+            }
+            if (!settings.custom.some((track) => track.id === id)) {
+              return json(res, 404, { ok: false, error: '没有这条曲目' });
+            }
+            const custom = settings.custom.map((track) => {
+              if (track.id !== id) return track;
+              const next = { ...track };
+              if (typeof body?.title === 'string' && body.title.trim()) next.title = body.title.trim().slice(0, 60);
+              if (typeof body?.enabled === 'boolean') next.enabled = body.enabled;
+              return next;
+            });
+            writeSettings({ ...settings, custom });
+            json(res, 200, { ok: true, ...stateOf() });
+          }),
+        },
+        {
+          // 删一条自己传的：连文件一起删；如果它正是"挑选模式选中的那首"，回落到关羽之歌。
+          name: 'guanyu-song/tracks-delete',
+          kind: 'exact',
+          path: `${BASE}/tracks/delete`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+            const type = String(req.headers?.['content-type'] ?? '');
+            if (!type.includes('application/json')) {
+              return json(res, 415, { ok: false, error: 'content-type must be application/json' });
+            }
+            const body = await readJson(req, 4096);
+            const id = String(body?.id ?? '');
+            const settings = readSettings();
+            const target = settings.custom.find((track) => track.id === id);
+            if (!target) return json(res, 404, { ok: false, error: '没有这条曲目（内置曲目不能删，只能停用）' });
+            writeSettings({
+              ...settings,
+              custom: settings.custom.filter((track) => track.id !== id),
+              track: settings.track === id ? 'guanyu' : settings.track,
+            });
+            try {
+              unlinkSync(join(CUSTOM_DIR, target.file));
+            } catch { /* 文件已经不在了也照删记录 */ }
+            json(res, 200, { ok: true, ...stateOf() });
           }),
         },
         {

@@ -46,8 +46,10 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 | 音量 | `volume` | `0.7` |
 | 播放时长（秒，0 = 整首） | `playSeconds` | `0` |
 | 倍速 | `rate` | `1`（0.1–5，拖 0.1 一档） |
-| 模式 | `trackMode` | `pick`（挑选，默认）/ `random`（每次随机抽一首） |
-| 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV） |
+| 模式 | `trackMode` | `pick`（挑选，默认）/ `random`（每次从"启用的那几首"里抽） |
+| 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV）/ 自己传的 `c-…` |
+| 我的曲目 | `custom` | `[]`，自己传的音频/MV 列表：`{id,title,kind,file,enabled}` |
+| 停用的内置曲目 | `muted` | `[]`，停用后不参与随机 |
 | 变速音高 | `pitchMode` | `keep`（默认，变速不变调）/ `shift`（跟着变调，快放变尖） |
 | 两次之间至少隔（秒） | `cooldownSec` | `20` |
 | 每小时最多（次） | `maxPerHour` | `12` |
@@ -92,6 +94,31 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 
 想换别的一首：把文件放到任意本地路径，设置页「音频文件」填绝对路径。
 
+### 自己传音频 / MV
+
+设置页「我的曲目」可以直接传自己的文件（音频 `mp3/wav/m4a/aac/ogg/flac`，视频 `mp4/webm/mov/m4v`，单个 ≤300 MB，最多 30 首）：
+
+- 传完立刻出现在「曲目」下拉里，和内置的平起平坐；**文件名后缀决定类型**，`（音频）` 用播放器放，`（MV）` 切背景。
+- 清单里每行可以改标题（失焦即保存）、点「启用中 / 已停用」切换、`删除`（文件一起删）。
+- 随机模式的池子 = **所有启用着的曲目**（内置 + 自己传的），停用的不参与；挑选模式不受启用状态影响。
+- 文件存在 `~/.dsh/guanyu-song-media/`，不放进插件目录（重装/升级插件时那目录会被整个换掉）。
+
+## 接口
+
+| 路由 | 方法 | 用途 |
+| --- | --- | --- |
+| `/guanyu-song/state` | GET | 全部设置 + 曲目清单 + 最近一次触发 |
+| `/guanyu-song/media` | GET | 送媒资，`?track=<id>`；支持 `Range`（206） |
+| `/guanyu-song/audio` | GET | `/media` 的旧别名 |
+| `/guanyu-song/client` | POST | 页面自报 `{v,stage,detail}`，排障用 |
+| `/guanyu-song/settings` | POST | 改设置（JSON 局部更新） |
+| `/guanyu-song/test` | POST | 试听一次（seq+1） |
+| `/guanyu-song/tracks` | POST | `{id,title?,enabled?}` 改标题/启停 |
+| `/guanyu-song/tracks/upload` | POST | 原始字节上传，`x-gs-name: <URI 编码的文件名>` |
+| `/guanyu-song/tracks/delete` | POST | `{id}` 删除自己传的曲目（连文件） |
+
+非 JSON 的 POST 一律 415；上传超限 413。
+
 ## 已知边界
 
 - 客户端每 1.5 秒轮询一次状态，最坏延迟 1.5 秒；没有用 SSE（webServer 路由逐块 flush 未验证）。
@@ -108,8 +135,9 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 & "<安装目录>\DeepSeek Harness.exe" test/smoke.mjs
 ```
 
-`test/smoke.mjs` 用桩宿主跑检测逻辑与四条路由，18 项断言（含误伤/漏报、幂等、冷却、
-子代理排除、自我判定被关后的拒绝）。它会临时改 `~/.dsh/guanyu-song.json`，跑完原样还原。
+`test/smoke.mjs` 用桩宿主跑检测逻辑与九条路由，46 项断言（含误伤/漏报、幂等、冷却、
+子代理排除、自我判定被关后的拒绝、自己传曲目的传/放/停用/改名/删）。它会临时改 `~/.dsh/guanyu-song.json` 并在
+`~/.dsh/guanyu-song-media` 里造一个测试文件，跑完都会清掉。
 
 ## 文件
 
