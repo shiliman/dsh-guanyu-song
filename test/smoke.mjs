@@ -5,9 +5,13 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from '
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Writable } from 'node:stream';
 
 const SETTINGS = join(homedir(), '.dsh', 'guanyu-song.json');
 const backup = existsSync(SETTINGS) ? readFileSync(SETTINGS, 'utf8') : null;
+// 自测从干净配置起步：否则"默认值"类断言会被本机正在用的设置带跑（曾经栽过一次）。
+mkdirSync(dirname(SETTINGS), { recursive: true });
+writeFileSync(SETTINGS, JSON.stringify({}, null, 2));
 
 let pass = 0;
 let fail = 0;
@@ -98,7 +102,7 @@ async function state() {
 
 // ---- 1. 默认关：什么也不响 ----
 setCfg({ enabled: false });
-ok('四条路由都挂上', routes.size === 4, [...routes.keys()].join(','));
+ok('五条路由都挂上（state/media/audio/settings/test）', routes.size === 5, [...routes.keys()].join(','));
 say('你又搞错了');
 turnStart(1);
 delta(1, '对不起，是我没检查');
@@ -200,18 +204,56 @@ ok('倍速按 0.1 取整', tenth.rate === 0.3, JSON.stringify({ rate: tenth.rate
 
 // ---- 11. 曲目与挑选/随机 ----
 const list = (setCfg({ trackMode: 'pick', track: 'guanyu' }), await state());
-ok('内置三首曲目', Array.isArray(list.tracks) && list.tracks.length === 3, JSON.stringify(list.tracks));
+ok('内置四首曲目（三音频一 MV）', Array.isArray(list.tracks) && list.tracks.length === 4, JSON.stringify(list.tracks));
+ok('曲目带 kind 与「（音频）/（MV）」标注',
+  list.tracks.filter((t) => t.kind === 'audio').length === 3
+  && list.tracks.filter((t) => t.kind === 'video').length === 1
+  && list.tracks.every((t) => /（(音频|MV)）$/.test(t.label)),
+  JSON.stringify(list.tracks.map((t) => t.label)));
 ok('默认挑选模式且是关羽之歌', list.trackMode === 'pick' && list.track === 'guanyu');
 const badTrack = (setCfg({ track: 'nope' }), await state());
 ok('不认识的曲目回落到关羽之歌', badTrack.track === 'guanyu', JSON.stringify({ track: badTrack.track }));
 setCfg({ trackMode: 'random' });
 const seen = new Set();
-for (let i = 0; i < 40; i += 1) {
+for (let i = 0; i < 60; i += 1) {
   await routes.get('/guanyu-song/test').handler({ method: 'POST', headers: {} }, fakeRes());
   seen.add((await state()).currentTrack);
 }
-ok('随机模式只从三首里抽', [...seen].every((id) => ['guanyu', 'see-you-again', 'zhu-zhi-hua'].includes(id)), JSON.stringify([...seen]));
+ok('随机模式只在四首里抽', [...seen].every((id) => ['guanyu', 'see-you-again', 'zhu-zhi-hua', 'rickroll'].includes(id)), JSON.stringify([...seen]));
 setCfg({ trackMode: 'pick', track: 'guanyu' });
+
+// ---- 11b. 媒资路由：音频走 audio/mpeg，MV 走 video/mp4 且支持 Range ----
+// 用真的 Writable 当 res：createReadStream().pipe(dest) 要求 dest 是流，桩对象会报 dest.once is not a function。
+function callMedia(track, range) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    const sink = new Writable({
+      write(chunk, _enc, cb) { chunks.push(Buffer.from(chunk)); cb(); },
+    });
+    sink.writeHead = function (code, headers) { this.statusCode = code; this.headers = headers ?? {}; return this; };
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve({ code: sink.statusCode ?? 200, headers: sink.headers ?? {}, bytes: chunks.reduce((n, b) => n + b.length, 0) });
+    };
+    sink.on('finish', finish);
+    sink.on('close', finish);
+    Promise.resolve(routes.get('/guanyu-song/media').handler(
+      { method: 'GET', url: '/guanyu-song/media?track=' + track, headers: { range } },
+      sink,
+    )).catch((error) => { if (!settled) { settled = true; resolve({ code: 0, headers: {}, body: String(error && error.message) }); } });
+    setTimeout(finish, 4000);
+  });
+}
+{
+  const audio = await callMedia('guanyu', 'bytes=0-1023');
+  ok('音频路由回 audio/mpeg + 206', audio.code === 206 && String(audio.headers['content-type']).startsWith('audio/mpeg'), JSON.stringify(audio).slice(0, 220));
+  ok('音频 Range 只送回 1024 字节', audio.bytes === 1024, JSON.stringify({ bytes: audio.bytes }));
+  const mv = await callMedia('rickroll', 'bytes=0-1023');
+  ok('MV 路由回 video/mp4 + 206', mv.code === 206 && String(mv.headers['content-type']).startsWith('video/mp4'), JSON.stringify(mv).slice(0, 220));
+  ok('MV 的 content-range 指向整段文件', Number(String(mv.headers['content-range'] ?? '').split('/').pop()) > 10 * 1024 * 1024, String(mv.headers['content-range']));
+}
 
 // ---- 12. 变速音高模式 ----
 const pitchDefault = (setCfg({}), await state());

@@ -20,18 +20,39 @@ export const inject = ['tools'];
 
 const BASE = '/guanyu-song';
 const SETTINGS_PATH = join(homedir(), '.dsh', 'guanyu-song.json');
-const BUNDLED_AUDIO = fileURLToPath(new URL('./assets/guanyu-song.mp3', import.meta.url));
+const BUNDLED_AUDIO = fileURLToPath(new URL('./assets/guanyu-song-audio.mp3', import.meta.url));
 
-/** 内置曲目。挑哪首由设置里的 trackMode/track 决定，触发那一刻定死（见 runtime.track）。 */
+/**
+ * 内置曲目。挑哪首由设置里的 trackMode/track 决定，触发那一刻定死（见 runtime.track）。
+ * kind='audio' 用 <audio> 放；kind='video' 把那一段视频临时铺在这个窗口的背景上，播完还原。
+ */
 const TRACKS = [
-  { id: 'guanyu', title: '关羽之歌', url: new URL('./assets/guanyu-song.mp3', import.meta.url) },
-  { id: 'see-you-again', title: 'See You Again', url: new URL('./assets/see-you-again.mp3', import.meta.url) },
-  { id: 'zhu-zhi-hua', title: '竹之花', url: new URL('./assets/zhu-zhi-hua.mp3', import.meta.url) },
+  { id: 'guanyu', title: '关羽之歌', kind: 'audio', url: new URL('./assets/guanyu-song-audio.mp3', import.meta.url) },
+  { id: 'see-you-again', title: 'See You Again', kind: 'audio', url: new URL('./assets/see-you-again-audio.mp3', import.meta.url) },
+  { id: 'zhu-zhi-hua', title: '竹之花', kind: 'audio', url: new URL('./assets/zhu-zhi-hua-audio.mp3', import.meta.url) },
+  {
+    id: 'rickroll',
+    title: 'Never Gonna Give You Up',
+    kind: 'video',
+    url: new URL('./assets/rickroll-mv.mp4', import.meta.url),
+  },
 ];
 const TRACK_IDS = TRACKS.map((track) => track.id);
+const MEDIA_TYPES = { audio: 'audio/mpeg', video: 'video/mp4' };
 
 function trackOf(id) {
   return TRACKS.find((track) => track.id === id) ?? TRACKS[0];
+}
+
+/** 曲目清单给客户端用：文件名后面直接标「音频 / MV」，界面上不再另做区分。 */
+function trackList() {
+  return TRACKS.map((track) => ({
+    id: track.id,
+    title: track.title,
+    kind: track.kind,
+    label: `${track.title}（${track.kind === 'video' ? 'MV' : '音频'}）`,
+    file: fileURLToPath(track.url).split(/[\\/]/).pop(),
+  }));
 }
 
 /** 随机模式在"触发那一刻"抽一次，避免同一段播放中途换歌。 */
@@ -290,7 +311,7 @@ export function apply(ctx) {
       trackMode: settings.trackMode,
       pitchMode: settings.pitchMode,
       track: settings.track,
-      tracks: TRACKS.map((track) => ({ id: track.id, title: track.title })),
+      tracks: trackList(),
       currentTrack: trackOf(runtime.track ?? settings.track).id,
       currentTitle: trackOf(runtime.track ?? settings.track).title,
       cooldownSec: settings.cooldownSec,
@@ -319,7 +340,8 @@ export function apply(ctx) {
     return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
   }
 
-  function serveAudio(req, res) {
+  /** 送内置媒资：音频给 <audio>，MV 给背景层的 <video>，都支持 Range（视频要拖动/分段解码）。 */
+  function serveMedia(req, res) {
     const settings = readSettings();
     // 客户端播放时会带上这一次的曲目（?track=xxx）；没带就按当前 config 走。
     let wanted = runtime.track ?? settings.track;
@@ -327,18 +349,21 @@ export function apply(ctx) {
       const track = new URL(String(req.url ?? ''), 'http://127.0.0.1').searchParams.get('track');
       if (track && TRACK_IDS.includes(track)) wanted = track;
     } catch { /* URL 解析不了就用默认曲目 */ }
-    const file = audioFile(settings, wanted);
+    const trackDef = trackOf(wanted);
+    const file = trackDef.kind === 'video'
+      ? fileURLToPath(trackDef.url)
+      : audioFile(settings, wanted);
     let size = 0;
     try {
       size = statSync(file).size;
     } catch {
-      json(res, 404, { ok: false, error: `音频文件不存在：${file}` });
+      json(res, 404, { ok: false, error: `媒资文件不存在：${file}` });
       return;
     }
     const range = String(req.headers?.range ?? '');
     const match = /^bytes=(\d*)-(\d*)$/.exec(range);
     const headers = {
-      'content-type': 'audio/mpeg',
+      'content-type': MEDIA_TYPES[trackDef.kind] ?? 'application/octet-stream',
       'accept-ranges': 'bytes',
       'cache-control': 'no-store',
     };
@@ -458,12 +483,22 @@ export function apply(ctx) {
           }),
         },
         {
+          name: 'guanyu-song/media',
+          kind: 'exact',
+          path: `${BASE}/media`,
+          handler: guard(async (req, res) => {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
+            serveMedia(req, res);
+          }),
+        },
+        {
+          // 旧路径留着：0.2.x 的页面可能还在用 /audio。
           name: 'guanyu-song/audio',
           kind: 'exact',
           path: `${BASE}/audio`,
           handler: guard(async (req, res) => {
             if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'GET only' });
-            serveAudio(req, res);
+            serveMedia(req, res);
           }),
         },
         {

@@ -47,7 +47,7 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 | 播放时长（秒，0 = 整首） | `playSeconds` | `0` |
 | 倍速 | `rate` | `1`（0.1–5，拖 0.1 一档） |
 | 模式 | `trackMode` | `pick`（挑选，默认）/ `random`（每次随机抽一首） |
-| 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` |
+| 曲目 | `track` | `guanyu`（默认）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV） |
 | 变速音高 | `pitchMode` | `keep`（默认，变速不变调）/ `shift`（跟着变调，快放变尖） |
 | 两次之间至少隔（秒） | `cooldownSec` | `20` |
 | 每小时最多（次） | `maxPerHour` | `12` |
@@ -58,19 +58,24 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 其它约束：同一轮只响一次、子代理会话（`origin === 'subagent'`）排除、自己判定后 90 秒内关键词不抢跑、
 浏览器拦截自动播放时设置页会写一行红字提示。
 
-## 音频出处
+## 内置曲目与出处
 
-内置三首，放在 `assets/` 下，默认放《关羽之歌》（挑选模式）：
+内置四首，放在 `assets/` 下，默认放《关羽之歌》（挑选模式）。文件名后缀直接标了类型：`-audio` 是音频，`-mv` 是 MV。
 
-| 文件 | 曲目 | 来源 |
-| --- | --- | --- |
-| `guanyu-song.mp3` | 《关羽之歌》 | 赵季平作曲；B 站 `BV16XdHYGExU`（UP 主 江濬，1:20），源音轨 75 kbps，转 192 kbps |
-| `see-you-again.mp3` | See You Again | Charlie Puth；B 站 `BV1qU4y1F73A`（音乐私藏馆，3:48），源 186 kbps，转 192 kbps |
-| `zhu-zhi-hua.mp3` | 竹之花 | 凋叶棕；B 站 `BV1cs411Z77f`（绝望是梦想的初章，5:47），源 198 kbps，转 192 kbps |
+| 文件 | 曲目 | 类型 | 来源 |
+| --- | --- | --- | --- |
+| `guanyu-song-audio.mp3` | 《关羽之歌》 | 音频 | 赵季平作曲；B 站 `BV16XdHYGExU`（UP 主 江濬，1:20），源音轨 75 kbps，转 192 kbps |
+| `see-you-again-audio.mp3` | See You Again | 音频 | Charlie Puth；B 站 `BV1qU4y1F73A`（音乐私藏馆，3:48），源 186 kbps，转 192 kbps |
+| `zhu-zhi-hua-audio.mp3` | 竹之花 | 音频 | 凋叶棕；B 站 `BV1cs411Z77f`（绝望是梦想的初章，5:47），源 198 kbps，转 192 kbps |
+| `rickroll-mv.mp4` | Never Gonna Give You Up | MV | Rick Astley《Never Gonna Give You Up》官方 MV；B 站 `BV1GJ411x7h7`（3:33），源 1280×720 H.264 1.75 Mbps，转 720p CRF 32（19.6 MB，192 kbps AAC） |
 
-三首都是 2026-11-30 用 `x/player/playurl` 取该视频 dash 音轨里码率最高的一条，ffmpeg 转 mp3；没有做音质提升，转码只换封装。版权归各自作者与权利人，本仓库不主张任何权利，音频不在 MIT 范围内。
+三个音频是 2026-11-30 用 `x/player/playurl` 取该视频 dash 音轨里码率最高的一条、ffmpeg 转 mp3；没有做音质提升，转码只换封装。MV 用同一条 dash 链取 H.264 视频轨 + 音频轨 mux 后重编码，为的是能把 19.6 MB 塞进仓库、并在页面里当背景流畅循环解码。版权归各自作者与权利人，本仓库不主张任何权利，媒体文件不在 MIT 范围内。
 
-`assets/guanyu-song.mp3`（1,922,401 字节，1 分 20 秒）的逐项出处：
+### MV 曲目怎么表现
+
+选到 `rickroll` 时它**不占播放器**：触发那一刻把这段 MV 铺成整个窗口的背景（压暗、轻微模糊、加一层暗色蒙版，保证正文还看得清），放完或者到「播放时长」就自动还原成原来的底色。时长、倍速、音高三个设置对它同样生效；挑选/随机两种模式也不区别对待，只是选项后面标着「（MV）」。
+
+`assets/guanyu-song-audio.mp3`（1,922,401 字节，1 分 20 秒）的逐项出处：
 
 | 项 | 内容 |
 | --- | --- |
@@ -109,20 +114,23 @@ $env:ELECTRON_RUN_AS_NODE = "1"
 ## 文件
 
 ```
-index.js            宿主：检测（关键词 / 自我判定）+ 工具 + 四条路由 + 配置读写
-client.js           客户端：设置页 + 轮询 + <audio>
-package.json        dsh.bundle.patch / dsh.client / exports
-cordis.patch.yml    插一行 { id: dsh-guanyu-song }
-locale/zh.json      文案
+index.js                    宿主：检测（关键词 / 自我判定）+ 工具 + 五条路由 + 配置读写
+client.js                   客户端：设置页 + 轮询 + <audio> / MV 背景层
+package.json                dsh.bundle.patch / dsh.client / exports
+cordis.patch.yml            插一行 { id: dsh-guanyu-song }
+locale/zh.json              文案
 locale/en.json
 icon.svg
-assets/guanyu-song.mp3
-docs/DETAIL.md      更细的判定规则与排障
-test/smoke.mjs      无宿主冒烟测试
+assets/guanyu-song-audio.mp3
+assets/see-you-again-audio.mp3
+assets/zhu-zhi-hua-audio.mp3
+assets/rickroll-mv.mp4
+docs/DETAIL.md              更细的判定规则与排障
+test/smoke.mjs              无宿主冒烟测试（33 项）
 ```
 
-路由都在 `/guanyu-song` 下：`state`(GET)、`audio`(GET，支持 Range→206)、`settings`(POST JSON)、`test`(POST)。
+路由都在 `/guanyu-song` 下：`state`(GET)、`media`(GET，支持 Range→206，音频回 `audio/mpeg`、MV 回 `video/mp4`)、`audio`(GET，`media` 的旧别名)、`settings`(POST JSON)、`test`(POST)。
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。音频文件不在 MIT 授权范围内，见上文。
+MIT，见 [LICENSE](LICENSE)。媒体文件不在 MIT 授权范围内，见上文。

@@ -54,8 +54,8 @@
 | 音量 | `volume` | 0–1，默认 0.7 |
 | 播放时长（秒，0 = 整首） | `playSeconds` | 默认 0；按钟表时间停，夹在 0–600 |
 | 倍速 | `rate` | 默认 1；拖动调，夹在 0.1–5.0、按 0.1 取整 |
-| 模式 | `trackMode` | `pick`（挑选模式，默认）/ `random`（每次触发从内置三首里随机抽一首；抽中的那首记在 `currentTrack`，设置页「上次」那行能看到） |
-| 曲目 | `track` | 挑选模式下放哪首：`guanyu`（默认《关羽之歌》）/ `see-you-again` / `zhu-zhi-hua`；不认识的值回落到 `guanyu` |
+| 模式 | `trackMode` | `pick`（挑选模式，默认）/ `random`（每次触发从内置四首里随机抽一首；抽中的那首记在 `currentTrack`，设置页「上次」那行能看到） |
+| 曲目 | `track` | 挑选模式下放哪首：`guanyu`（默认《关羽之歌》）/ `see-you-again` / `zhu-zhi-hua` / `rickroll`（MV，会切背景）；不认识的值回落到 `guanyu` |
 | 音高 | `pitchMode` | 默认 `keep`＝变速不变调（`<audio>.preservesPitch=true`）；`shift`＝关掉它，音高随倍速升（2× 高八度、4× 高两个八度） |
 | 两次之间至少隔（秒） | `cooldownSec` | 默认 20 |
 | 每小时最多（次） | `maxPerHour` | 默认 12 |
@@ -66,7 +66,7 @@
 
 ## 音频
 
-自带的是 `assets/guanyu-song.mp3`——曲目《关羽之歌》，赵季平为 2010 版电视剧《三国》所作配乐；
+自带的是 `assets/guanyu-song-audio.mp3`——曲目《关羽之歌》，赵季平为 2010 版电视剧《三国》所作配乐；
 本仓库用的是 B 站 `BV16XdHYGExU` 那段（江濬《新三国"神曲"〈关羽之歌〉》，
 <https://www.bilibili.com/video/BV16XdHYGExU>），1 分 20 秒、1,922,401 字节。
 **源音轨只有 75 kbps**，转成 192k 只是封装变了，声音补不回来；要更好的版本在设置页填绝对路径。
@@ -89,18 +89,21 @@
 
 ```
 guanyu-song/
-  index.js            宿主：检测 + 四条路由 + 配置读写
+  index.js            宿主：检测 + 五条路由 + 配置读写
   client.js           客户端：设置页 + 轮询 + <audio>
   package.json        dsh.bundle.patch / dsh.client / exports
   cordis.patch.yml    插一行 { id: dsh-guanyu-song }
   locale/zh.json      文案（title/description/detail 指到本文件）
   locale/en.json
   icon.svg
-  assets/guanyu-song.mp3
+  assets/guanyu-song-audio.mp3
+  assets/see-you-again-audio.mp3
+  assets/zhu-zhi-hua-audio.mp3
+  assets/rickroll-mv.mp4
   docs/DETAIL.md      本文件
 ```
 
-四条路由都在 `/guanyu-song` 下：`state`（GET）、`audio`（GET，支持 Range，返回 206）、
+路由都在 `/guanyu-song` 下：`state`（GET）、`media`（GET，支持 Range，返回 206；音频 `audio/mpeg`、MV `video/mp4`，`audio` 是它的旧别名）、
 `settings`（POST，JSON 局部更新）、`test`（POST，把 `seq` +1 用于试听）。
 
 ## 卸载

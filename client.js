@@ -40,6 +40,13 @@ window.__ModuleLoader__.load({
       '.gs-range{width:100%;accent-color:var(--dsw-alias-accent,#4d7cfe)}',
       '.gs-foot{color:var(--dsw-alias-label-tertiary,#8b93a1);font-size:12px;margin:0}',
       '.gs-warn{color:#b42318;font-size:12px}',
+      // ---- MV 背景层 ----
+      // 铺在整窗最底下（z-index:-1），把应用底色临时改成透明才看得见；播完把底色还原。
+      '.gs-mv{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:#000;opacity:0;transition:opacity .45s ease}',
+      '.gs-mv.gs-mv-on{opacity:1}',
+      '.gs-mv>[data-gs-video]{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.52) saturate(.92) blur(1.5px)}',
+      '.gs-mv>[data-gs-scrim]{position:absolute;inset:0;background:rgba(8,11,15,.42)}',
+      'html[data-gs-mv] body{background:transparent!important}',
     ].join('\n');
 
     function ensureStyle() {
@@ -100,7 +107,7 @@ window.__ModuleLoader__.load({
     function prime() {
       if (primed) return;
       try {
-        var warm = new Audio(ROUTE + '/audio?track=' + encodeURIComponent((state && state.currentTrack) || 'guanyu'));
+        var warm = new Audio(mediaUrl((state && state.currentTrack) || 'guanyu'));
         warm.muted = true;
         var started = warm.play();
         if (started && typeof started.then === 'function') {
@@ -118,6 +125,34 @@ window.__ModuleLoader__.load({
         }
       } catch (error) {
         primed = false;
+      }
+      // MV 曲目也提前喂一次（静音）：否则轮询回调里那次带声音的 play() 会被策略拦掉。
+      try {
+        var list = state && Array.isArray(state.tracks) ? state.tracks : [];
+        var videoTrack = null;
+        for (var i = 0; i < list.length; i += 1) if (list[i].kind === 'video') videoTrack = list[i];
+        if (videoTrack) {
+          ensureMv();
+          mvVideo.muted = true;
+          mvVideo.preload = 'auto';
+          mvVideo.src = mediaUrl(videoTrack.id);
+          var vstarted = mvVideo.play();
+          if (vstarted && typeof vstarted.then === 'function') {
+            vstarted.then(function () {
+              try {
+                mvVideo.pause();
+                mvVideo.currentTime = 0;
+                mvVideo.muted = false;
+              } catch (error) {
+                /* 忽略 */
+              }
+            }).catch(function () {
+              mvVideo.muted = false;
+            });
+          }
+        }
+      } catch (error) {
+        /* 喂不上就算了，真播时再报 */
       }
     }
 
@@ -137,6 +172,106 @@ window.__ModuleLoader__.load({
           /* 已经停了 */
         }
       }
+      stopMv();
+    }
+
+    function mediaUrl(trackId) {
+      return ROUTE + '/media?track=' + encodeURIComponent(trackId) + '&t=' + Date.now();
+    }
+
+    function trackMeta(trackId) {
+      var list = state && Array.isArray(state.tracks) ? state.tracks : [];
+      for (var i = 0; i < list.length; i += 1) if (list[i].id === trackId) return list[i];
+      return null;
+    }
+
+    // ---- MV 曲目：把这段视频临时铺成整窗背景，播完（或到时长）还原 ----
+    var mvLayer = null;
+    var mvVideo = null;
+    var mvTimer = null;
+    var mvPrevBase = null;
+    var mvActive = false;
+
+    function ensureMv() {
+      if (mvLayer && mvLayer.isConnected) return mvLayer;
+      mvLayer = document.createElement('div');
+      mvLayer.className = 'gs-mv';
+      mvVideo = document.createElement('video');
+      mvVideo.setAttribute('data-gs-video', '');
+      mvVideo.playsInline = true;
+      mvVideo.preload = 'auto';
+      var scrim = document.createElement('div');
+      scrim.setAttribute('data-gs-scrim', '');
+      mvLayer.appendChild(mvVideo);
+      mvLayer.appendChild(scrim);
+      document.body.appendChild(mvLayer);
+      return mvLayer;
+    }
+
+    function restoreBase() {
+      var root = document.documentElement;
+      root.removeAttribute('data-gs-mv');
+      try {
+        if (mvPrevBase) root.style.setProperty('--dsw-alias-bg-base', mvPrevBase);
+        else root.style.removeProperty('--dsw-alias-bg-base');
+      } catch (error) {
+        /* 样式表不认这个变量也无所谓 */
+      }
+      mvPrevBase = null;
+    }
+
+    function stopMv() {
+      if (mvTimer) {
+        clearTimeout(mvTimer);
+        mvTimer = null;
+      }
+      if (mvVideo) {
+        try {
+          mvVideo.pause();
+        } catch (error) {
+          /* 已经停了 */
+        }
+      }
+      if (mvActive) {
+        mvActive = false;
+        restoreBase();
+      }
+      if (mvLayer) mvLayer.classList.remove('gs-mv-on');
+    }
+
+    function playMv(snapshot, trackId, rate, secs, keepPitch, volume) {
+      ensureMv();
+      var root = document.documentElement;
+      if (!mvActive) {
+        mvPrevBase = root.style.getPropertyValue('--dsw-alias-bg-base') || null;
+        mvActive = true;
+      }
+      root.style.setProperty('--dsw-alias-bg-base', 'transparent');
+      root.setAttribute('data-gs-mv', '1');
+      mvVideo.src = mediaUrl(trackId);
+      mvVideo.volume = volume;
+      mvVideo.preservesPitch = keepPitch;
+      mvVideo.webkitPreservesPitch = keepPitch;
+      mvVideo.mozPreservesPitch = keepPitch;
+      mvVideo.playbackRate = rate;
+      mvLayer.classList.add('gs-mv-on');
+      mvVideo.onended = function () {
+        stopMv();
+      };
+      var started = mvVideo.play();
+      if (started && typeof started.catch === 'function') {
+        started.catch(function (error) {
+          notice = '浏览器拦了自动播放（' + (error && error.message ? error.message : '需要先点一下页面') + '），背景没切、点一次页面后再试。';
+          stopMv();
+          emit();
+        });
+      }
+      if (secs > 0) {
+        mvTimer = setTimeout(function () {
+          mvTimer = null;
+          stopMv();
+        }, secs * 1000);
+      }
     }
 
     function play(snapshot) {
@@ -145,16 +280,21 @@ window.__ModuleLoader__.load({
       var rate = typeof snapshot.rate === 'number' && snapshot.rate > 0 ? snapshot.rate : 1;
       var secs = typeof snapshot.playSeconds === 'number' ? snapshot.playSeconds : 0;
       stopCurrent();
+      // 变速不变调：三个前缀都写，Chromium / WebKit / 老 Gecko 各认一个。
+      // 设置里切到"变调"时把这三个关掉，就是老式快放（音高跟着升）。
+      var keepPitch = snapshot && snapshot.pitchMode !== 'shift';
+      var meta = trackMeta(track);
+      if (meta && meta.kind === 'video') {
+        playMv(snapshot, track, rate, secs, keepPitch, volume);
+        return;
+      }
       try {
         if (!audio) {
           audio = new Audio();
           audio.preload = 'auto';
         }
-        audio.src = ROUTE + '/audio?track=' + encodeURIComponent(track) + '&t=' + Date.now();
+        audio.src = mediaUrl(track);
         audio.volume = volume;
-        // 变速不变调：三个前缀都写，Chromium / WebKit / 老 Gecko 各认一个。
-        // 设置里切到"变调"时把这三个关掉，就是老式快放（音高跟着升）。
-        var keepPitch = snapshot && snapshot.pitchMode !== 'shift';
         audio.preservesPitch = keepPitch;
         audio.webkitPreservesPitch = keepPitch;
         audio.mozPreservesPitch = keepPitch;
@@ -292,7 +432,14 @@ window.__ModuleLoader__.load({
       var trackId = typeof s.track === 'string' && s.track ? s.track : 'guanyu';
       var tracks = Array.isArray(s.tracks) && s.tracks.length
         ? s.tracks
-        : [{ id: 'guanyu', title: '关羽之歌' }, { id: 'see-you-again', title: 'See You Again' }, { id: 'zhu-zhi-hua', title: '竹之花' }];
+        : [
+          { id: 'guanyu', title: '关羽之歌', kind: 'audio', label: '关羽之歌（音频）', file: 'guanyu-song-audio.mp3' },
+          { id: 'see-you-again', title: 'See You Again', kind: 'audio', label: 'See You Again（音频）', file: 'see-you-again-audio.mp3' },
+          { id: 'zhu-zhi-hua', title: '竹之花', kind: 'audio', label: '竹之花（音频）', file: 'zhu-zhi-hua-audio.mp3' },
+          { id: 'rickroll', title: 'Never Gonna Give You Up', kind: 'video', label: 'Never Gonna Give You Up（MV）', file: 'rickroll-mv.mp4' },
+        ];
+      var selMeta = null;
+      for (var ti = 0; ti < tracks.length; ti += 1) if (tracks[ti].id === trackId) selMeta = tracks[ti];
       var lastTitle = s.currentTitle || '关羽之歌';
 
       return h('div', { className: 'gs-page' },
@@ -369,7 +516,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'gs-card' },
           h('div', { className: 'gs-main' },
             h('div', { className: 'gs-title' }, '放哪一首'),
-            h('div', { className: 'gs-desc' }, '挑选模式固定放下面选中的那首（默认《关羽之歌》）；随机模式每次触发从三首里抽一首，抽到哪首看上面「上次」那行。'),
+            h('div', { className: 'gs-desc' }, '挑选模式固定放下面选中的那首（默认《关羽之歌》）；随机模式每次触发从内置几首里抽一首，抽到哪首看上面「上次」那行。'),
             h('div', { className: 'gs-acts' },
               h('label', { className: 'gs-field' },
                 h('span', { className: 'gs-label' }, '模式'),
@@ -389,8 +536,12 @@ window.__ModuleLoader__.load({
                   onChange: function (e) { save({ track: e.target.value }); },
                 },
                   tracks.map(function (t) {
-                    return h('option', { key: t.id, value: t.id }, t.title);
-                  }))))),
+                    return h('option', { key: t.id, value: t.id }, t.label || t.title);
+                  })))),
+            h('div', { className: 'gs-hint' }, '标着（MV）的那首不出声卡：触发时把它临时铺成这个窗口的背景，放完（或到时长）自动还原；音频与 MV 共用同一套时长、倍速、音高设置。'),
+            selMeta && selMeta.kind === 'video'
+              ? h('div', { className: 'gs-hint' }, '当前曲目：' + (selMeta.file || '') + ' —— 会切背景。')
+              : null),
           null),
 
         h('div', { className: 'gs-card' },
