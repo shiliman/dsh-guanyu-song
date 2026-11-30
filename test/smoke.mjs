@@ -194,7 +194,9 @@ setCfg({ enabled: true, playSeconds: 25, rate: 1.5 });
 const pr = await state();
 ok('时长与倍速写进状态', pr.playSeconds === 25 && pr.rate === 1.5, JSON.stringify({ playSeconds: pr.playSeconds, rate: pr.rate }));
 const clamped = (setCfg({ playSeconds: 9999, rate: 9 }), await state());
-ok('越界的时长与倍速被夹回', clamped.playSeconds === 600 && clamped.rate === 2, JSON.stringify({ playSeconds: clamped.playSeconds, rate: clamped.rate }));
+ok('越界的时长与倍速被夹回', clamped.playSeconds === 600 && clamped.rate === 5, JSON.stringify({ playSeconds: clamped.playSeconds, rate: clamped.rate }));
+const tenth = (setCfg({ rate: 0.27 }), await state());
+ok('倍速按 0.1 取整', tenth.rate === 0.3, JSON.stringify({ rate: tenth.rate }));
 setCfg({ playSeconds: 0, rate: 1 });
 
 

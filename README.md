@@ -45,7 +45,7 @@ git clone https://github.com/shiliman/dsh-guanyu-song.git
 | 允许肥鱼自己判定 | `selfJudge` | `true` |
 | 音量 | `volume` | `0.7` |
 | 播放时长（秒，0 = 整首） | `playSeconds` | `0` |
-| 倍速 | `rate` | `1` |
+| 倍速 | `rate` | `1`（0.1–5，拖 0.1 一档） |
 | 两次之间至少隔（秒） | `cooldownSec` | `20` |
 | 每小时最多（次） | `maxPerHour` | `12` |
 | 音频文件 | `audioPath` | 空（用自带的） |

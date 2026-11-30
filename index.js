@@ -72,7 +72,7 @@ function sanitize(input) {
     selfJudge: input?.selfJudge !== false,
     volume: clamp(input?.volume, 0, 1, DEFAULTS.volume),
     playSeconds: Math.round(clamp(input?.playSeconds, 0, 600, DEFAULTS.playSeconds)),
-    rate: Math.round(clamp(input?.rate, 0.5, 2, DEFAULTS.rate) * 100) / 100,
+    rate: Math.round(clamp(input?.rate, 0.1, 5, DEFAULTS.rate) * 10) / 10,
     cooldownSec: Math.round(clamp(input?.cooldownSec, 0, 600, DEFAULTS.cooldownSec)),
     maxPerHour: Math.round(clamp(input?.maxPerHour, 1, 120, DEFAULTS.maxPerHour)),
     audioPath: typeof input?.audioPath === 'string' ? input.audioPath.trim() : '',

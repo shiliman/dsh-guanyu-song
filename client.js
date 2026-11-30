@@ -57,7 +57,9 @@ window.__ModuleLoader__.load({
     // ---- 共享状态：一个轮询器，设置页订阅它 ----
     var state = null;
     var subs = [];
-    var lastSeq = null;
+    // 用触发时刻 at 判断"有没有新的一次"，不用 seq：插件重挂后 seq 会从头数，
+    // 页面里留着旧 seq 的客户端就会一直等不到"变大"。
+    var lastAt = null;
     var audio = null;
     var stopTimer = null;
     var notice = '';
@@ -138,8 +140,9 @@ window.__ModuleLoader__.load({
         .then(function (res) {
           if (!res || res.status !== 200 || !res.data || res.data.ok !== true) return;
           var next = res.data;
-          var bumped = lastSeq !== null && next.seq > lastSeq;
-          lastSeq = next.seq;
+          var at = typeof next.at === 'number' && next.at > 0 ? next.at : null;
+          var bumped = lastAt !== null && at !== null && at > lastAt;
+          lastAt = at;
           state = next;
           emit();
           if (bumped && next.enabled === true) play(next);
@@ -305,7 +308,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'gs-card' },
           h('div', { className: 'gs-main' },
             h('div', { className: 'gs-title' }, '播放时长与倍速'),
-            h('div', { className: 'gs-desc' }, '时长按钟表算：填 20 就是放 20 秒后停；填 0 是整首放完（约 1\'20"）。倍速 2× 时同样 20 秒能听到第 40 秒的内容。'),
+            h('div', { className: 'gs-desc' }, '时长按钟表算：填 20 就是放 20 秒后停；填 0 是整首放完（约 1\'20"）。倍速 0.1×–5×，拖动即时改；2× 时同样 20 秒能听到第 40 秒的内容。'),
             h('div', { className: 'gs-acts' },
               h('label', { className: 'gs-field' },
                 h('span', { className: 'gs-label' }, '播放时长（秒，0 = 整首）'),
@@ -318,15 +321,17 @@ window.__ModuleLoader__.load({
                   },
                 })),
               h('label', { className: 'gs-field' },
-                h('span', { className: 'gs-label' }, '倍速'),
-                h('select', {
-                  className: 'gs-select',
+                h('span', { className: 'gs-label' }, '倍速 ', h('span', { className: 'gs-hint' }, rateValue + '×')),
+                h('input', {
+                  className: 'gs-range', type: 'range', min: 0.1, max: 5, step: 0.1,
                   value: rateValue,
-                  onChange: function (e) { save({ rate: Number(e.target.value) }); },
-                },
-                  ['0.75', '1', '1.25', '1.5', '2'].map(function (v) {
-                    return h('option', { key: v, value: v }, v + '×');
-                  }))))),
+                  onChange: function (e) {
+                    var v = Number(e.target.value);
+                    state = Object.assign({}, state, { rate: v });
+                    emit();
+                  },
+                  onPointerUp: function (e) { save({ rate: Number(e.target.value) }); },
+                })))),
           null),
 
         h('div', { className: 'gs-card' },
